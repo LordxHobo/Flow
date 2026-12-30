@@ -5,8 +5,6 @@ A fast file explorer for Windows 11, made to match the [Smooth](https://github.c
 Download `Flow.exe` from the latest release and run it. There is nothing to install. It isn't signed, so
 Windows may warn about it the first time: **More info**, then **Run anyway**.
 
-**Version 0.1.0 only browses.** It can't copy, move, rename or delete anything yet.
-
 ## Shortcuts
 
 | Keys | |
@@ -19,20 +17,32 @@ Windows may warn about it the first time: **More info**, then **Run anyway**.
 | `Enter` · `Ctrl+Enter` | open · open the folder in a new tab |
 | Any letter | jump to the next name that starts with it |
 | `Ctrl+A` · `Shift` or `Ctrl` with a click | select all · select several |
+| `Ctrl+C` · `Ctrl+X` · `Ctrl+V` | copy · cut · paste, also to and from Explorer |
+| `Ctrl+Shift+C` | copy the path |
+| `F2` · `Ctrl+Shift+N` | rename · new folder |
+| `Del` · `Shift+Del` | to the Recycle Bin · delete for good, after asking |
+| `Ctrl+Z` | undo a copy, move, rename, delete or new folder |
+| `Ctrl+L`, or click beside the path | type or paste a path |
+| `Alt+Enter` | properties |
 | `Alt+P` | preview panel on or off |
 | `Ctrl+H` | hidden files on or off |
 | `F5` · `F11` · `Ctrl+,` | read again · full screen · settings |
 
-Drag a folder to the sidebar to pin it. Drag pins and tabs to put them in order.
+Drag a folder between two pins, or to the empty part of the sidebar, to pin it. Drag files onto a folder,
+pin, drive or tab to put them in there: that moves them within a drive and copies them to another. Hold
+`Ctrl` to copy or `Shift` to move. Drag pins and tabs to put them in order.
 
 Settings are kept in `%APPDATA%\Flow\settings.json`.
 
 ## How it is built
 
-- `crates/core`: reading folders, sorting, history, settings. No window, all tests.
+- `crates/core`: reading folders, sorting, history, names, undo, settings. No window, all tests.
 - `crates/app`: the window, drawn with [GPUI](https://crates.io/crates/gpui), and everything asked of Windows.
 
 `cargo run --release` builds and starts it. That needs Rust and the Visual Studio C++ build tools. GitHub
 Actions does the same on every push to `main` and puts `Flow.exe` in the release of that version.
 
 The font is [Inter](https://rsms.me/inter/), under the SIL Open Font License (`crates/app/assets/fonts/OFL.txt`).
+
+What is pushed to `test` is built and tried on Windows without being released: `.github/try.ps1` clicks
+through Flow and takes pictures.

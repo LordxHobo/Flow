@@ -166,7 +166,7 @@ impl Field {
     fn to_16(&self, at: usize) -> usize {
         self.text[..at].encode_utf16().count()
     }
-    fn from_16(&self, at: usize) -> usize {
+    fn at_16(&self, at: usize) -> usize {
         let mut count = 0;
         for (i, ch) in self.text.char_indices() {
             if count >= at {
@@ -176,8 +176,8 @@ impl Field {
         }
         self.text.len()
     }
-    fn range_from_16(&self, r: &Range<usize>) -> Range<usize> {
-        self.from_16(r.start)..self.from_16(r.end)
+    fn range_of_16(&self, r: &Range<usize>) -> Range<usize> {
+        self.at_16(r.start)..self.at_16(r.end)
     }
 }
 
@@ -189,7 +189,7 @@ impl EntityInputHandler for Field {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let range = self.range_from_16(&r);
+        let range = self.range_of_16(&r);
         actual.replace(self.to_16(range.start)..self.to_16(range.end));
         Some(self.text[range].to_string())
     }
@@ -197,7 +197,7 @@ impl EntityInputHandler for Field {
         Some(UTF16Selection { range: self.to_16(self.selected.start)..self.to_16(self.selected.end), reversed: self.reversed })
     }
     fn set_selected_text_range(&mut self, r: Range<usize>, _: &mut Window, cx: &mut Context<Self>) {
-        self.selected = self.range_from_16(&r);
+        self.selected = self.range_of_16(&r);
         self.reversed = false;
         cx.notify();
     }
@@ -212,7 +212,7 @@ impl EntityInputHandler for Field {
         cx.notify();
     }
     fn replace_text_in_range(&mut self, r: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
-        let range = r.map(|r| self.range_from_16(&r)).or(self.marked.clone()).unwrap_or(self.selected.clone());
+        let range = r.map(|r| self.range_of_16(&r)).or(self.marked.clone()).unwrap_or(self.selected.clone());
         self.replace(range, text, cx);
     }
     fn replace_and_mark_text_in_range(
@@ -223,13 +223,13 @@ impl EntityInputHandler for Field {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = r.map(|r| self.range_from_16(&r)).or(self.marked.clone()).unwrap_or(self.selected.clone());
+        let range = r.map(|r| self.range_of_16(&r)).or(self.marked.clone()).unwrap_or(self.selected.clone());
         let start = range.start;
         self.replace(range, text, cx);
         self.marked = (!text.is_empty()).then(|| start..start + text.len());
         if let Some(select) = select {
             let from = self.to_16(start);
-            self.selected = self.range_from_16(&(from + select.start..from + select.end));
+            self.selected = self.range_of_16(&(from + select.start..from + select.end));
         }
     }
     fn bounds_for_range(
@@ -239,7 +239,7 @@ impl EntityInputHandler for Field {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let range = self.range_from_16(&r);
+        let range = self.range_of_16(&r);
         let line = self.line.as_ref()?;
         let x = |i| bounds.left() - self.shift + line.x_for_index(i);
         Some(Bounds::from_corners(point(x(range.start), bounds.top()), point(x(range.end), bounds.bottom())))

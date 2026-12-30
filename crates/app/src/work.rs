@@ -264,7 +264,7 @@ impl Flow {
             self.work.cut.1.clear();
         }
     }
-    fn to_clipboard(&mut self, cut: bool, cx: &mut Context<Self>) {
+    fn clip(&mut self, cut: bool, cx: &mut Context<Self>) {
         let paths = self.chosen();
         if paths.is_empty() {
             return;
@@ -704,8 +704,8 @@ impl Flow {
                 let path = paths[0].clone();
                 std::thread::spawn(move || files::open_with(path));
             }
-            Act::Cut => self.to_clipboard(true, cx),
-            Act::Copy => self.to_clipboard(false, cx),
+            Act::Cut => self.clip(true, cx),
+            Act::Copy => self.clip(false, cx),
             Act::CopyPath => self.copy_paths(&paths, cx),
             Act::Rename => {
                 // Of several, the one the keyboard is on.

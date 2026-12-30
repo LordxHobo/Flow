@@ -52,7 +52,7 @@ Keys '%{UP}' 1000; [M]::Click(340, (Row 3)); Keys '%{ENTER}' 3500; Shot '05-prop
 Check 'rename' (Test-Path "$d\renamed.txt"); Keys '^z' 1500; Check 'undo rename' (Test-Path "$d\b.txt")
 [M]::Click(340, (Row 4)); Keys '{DEL}' 2500; Shot '07-deleted'; Check 'delete' (-not (Test-Path "$d\c.txt"))
 Keys '^z' 2500; Check 'undo delete' (Test-Path "$d\c.txt")
-Keys '^l'; Keys '%windir%\sys' 1500 ; Shot '08-path'; Keys '{ESC}'
+Keys '^l'; Keys '{%}windir{%}\sys' 1500 ; Shot '08-path'; Keys '{ESC}'
 Keys '^+n' 1500; Keys 'made'; Keys '{ENTER}' 1500; Check 'new folder' (Test-Path "$d\made"); Keys '^z' 1500; Keys '^z' 1500; Check 'undo new folder' (-not (Test-Path "$d\made"))
 
 # Between Flow and Explorer.
