@@ -2,6 +2,7 @@
 use crate::media::{self, Key, Thumbs};
 use crate::platform::{self, Drive};
 use crate::watch::Watcher;
+use crate::work::{Act, Confirm, Menu, PathBar, Rename, Work};
 use flow_core::cache::Cache;
 use flow_core::history::{self, History};
 use flow_core::kind::{self, Preview};
@@ -35,7 +36,8 @@ pub struct Tab {
     pub slow: bool,
     loading: bool,
     run: u64,
-    find: Option<String>,
+    /// To be selected as soon as they are there.
+    pub find: Vec<String>,
     pub sel: Selection,
     pub scroll: UniformListScrollHandle,
 }
@@ -52,10 +54,14 @@ impl Tab {
             slow: false,
             loading: false,
             run: 0,
-            find: None,
+            find: Vec::new(),
             sel: Selection::default(),
             scroll: UniformListScrollHandle::new(),
         }
+    }
+    /// Hidden ones too.
+    pub fn all(&self) -> &[Entry] {
+        &self.raw
     }
     pub fn empty(&self) -> bool {
         self.entries.is_empty() && !self.loading && self.error.is_none()
@@ -93,7 +99,8 @@ pub struct Flow {
     pub panel: Option<Panel>,
     panel_task: Option<Task<()>>,
     pub settings_open: bool,
-    pub toast: Option<SharedString>,
+    /// And whether it can be undone from there.
+    pub toast: Option<(SharedString, bool)>,
     toast_task: Option<Task<()>>,
     save_task: Option<Task<()>>,
     typed: String,
@@ -109,6 +116,17 @@ pub struct Flow {
     /// Dragging the scroll bar: where the pointer and the list were when it began.
     pub bar: Option<(Pixels, Pixels)>,
     pub took: Option<Duration>,
+    /// The window itself, for Windows.
+    pub window: isize,
+    pub work: Work,
+    pub rename: Option<Rename>,
+    /// A name to start renaming, once there is a window to do it in.
+    pub rename_next: Option<String>,
+    pub path: Option<PathBar>,
+    pub menu: Option<Menu>,
+    /// Paste was picked in the menu of a folder, so it means into that one.
+    pub menu_paste: bool,
+    pub confirm: Option<Confirm>,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
@@ -176,6 +194,8 @@ impl Flow {
                 async {}
             }),
         ];
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| this.update(cx, |f, cx| f.may_leave(cx)).unwrap_or(true));
         let mut flow = Flow {
             focus,
             settings,
@@ -203,6 +223,14 @@ impl Flow {
             strip_for: Default::default(),
             bar: None,
             took: None,
+            window: native(window),
+            work: Work::default(),
+            rename: None,
+            rename_next: None,
+            path: None,
+            menu: None,
+            menu_paste: false,
+            confirm: None,
             _subs: subs,
             _tasks: vec![on_change, on_drives],
         };
@@ -225,7 +253,7 @@ impl Flow {
     }
 
     /// Reads the folder a tab is in. What is known of it already is shown right away.
-    fn load(&mut self, ix: usize, cx: &mut Context<Self>) -> Task<()> {
+    pub fn load(&mut self, ix: usize, cx: &mut Context<Self>) -> Task<()> {
         let Some(tab) = self.tabs.get_mut(ix) else { return Task::ready(()) };
         tab.run += 1;
         tab.loading = true;
@@ -307,8 +335,16 @@ impl Flow {
             tab.scroll = UniformListScrollHandle::new();
         }
         tab.sel.keep(&tab.entries);
-        if let Some(name) = tab.find.take_if(|n| tab.entries.iter().any(|e| e.name == **n)) {
-            tab.sel.only(&name);
+        // Windows may have changed the case of a name.
+        let wanted: Vec<String> = tab.find.iter().map(|n| n.to_lowercase()).collect();
+        let found: Vec<String> = if wanted.is_empty() {
+            Vec::new()
+        } else {
+            tab.entries.iter().filter(|e| wanted.contains(&e.name.to_lowercase())).map(|e| e.name.clone()).collect()
+        };
+        if !found.is_empty() {
+            tab.find.clear();
+            tab.sel.set(found);
             if ix == self.active {
                 self.reveal();
             }
@@ -342,11 +378,12 @@ impl Flow {
         .detach();
     }
 
-    fn moved(&mut self, find: Option<String>, cx: &mut Context<Self>) {
+    pub fn moved(&mut self, find: Option<String>, cx: &mut Context<Self>) {
         let tab = self.tab_mut();
         tab.sel.clear();
-        tab.find = find;
+        tab.find = find.into_iter().collect();
         self.clicked = None;
+        self.menu = None;
         self.typed.clear();
         self.load(self.active, cx).detach();
         self.selection_changed(false, cx);
@@ -414,7 +451,9 @@ impl Flow {
             return;
         }
         if self.tabs.len() == 1 {
-            cx.quit();
+            if self.may_leave(cx) {
+                cx.quit();
+            }
             return;
         }
         let tab = self.tabs.remove(ix);
@@ -508,6 +547,8 @@ impl Flow {
             tab.sel.extend(&entries, ix);
         } else if event.modifiers.secondary(cx) {
             tab.sel.toggle(&entry.name);
+        } else if tab.sel.has(&entry.name) && tab.sel.len() > 1 {
+            // This may be the start of dragging all of them. If not, `release` lets the others go.
         } else {
             tab.sel.only(&entry.name);
         }
@@ -515,6 +556,16 @@ impl Flow {
         self.typed.clear();
         self.selection_changed(true, cx);
         cx.notify();
+    }
+    pub fn release(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let tab = &mut self.tabs[self.active];
+        if let Some(entry) = tab.entries.get(ix)
+            && tab.sel.len() > 1
+        {
+            tab.sel.only(&entry.name);
+            self.selection_changed(true, cx);
+            cx.notify();
+        }
     }
     pub fn double_click(&mut self, cx: &mut Context<Self>) {
         let Some(name) = self.clicked.take() else { return };
@@ -547,9 +598,12 @@ impl Flow {
         .detach();
     }
     pub fn say(&mut self, what: SharedString, cx: &mut Context<Self>) {
-        self.toast = Some(what);
+        self.say_with(what, false, cx);
+    }
+    pub fn say_with(&mut self, what: SharedString, undo: bool, cx: &mut Context<Self>) {
+        self.toast = Some((what, undo));
         self.toast_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(4)).await;
+            cx.background_executor().timer(Duration::from_secs(if undo { 7 } else { 4 })).await;
             this.update(cx, |f, cx| {
                 f.toast = None;
                 cx.notify();
@@ -610,7 +664,7 @@ impl Flow {
         kind::preview_of(&entry.name)?;
         Some(((tab.shown.join(&entry.name), entry.modified), entry.clone()))
     }
-    fn selection_changed(&mut self, mouse: bool, cx: &mut Context<Self>) {
+    pub fn selection_changed(&mut self, mouse: bool, cx: &mut Context<Self>) {
         let wanted = self.wanted();
         if self.panel.as_ref().map(|p| &p.key) == wanted.as_ref().map(|w| &w.0) {
             self.panel_task = None;
@@ -745,6 +799,15 @@ impl Flow {
         let k = &event.keystroke;
         let m = k.modifiers;
         let key = k.key.as_str();
+        // What is typed there is not for the list.
+        if self.rename.is_some() || self.path.is_some() {
+            return;
+        }
+        if self.confirm.is_some() || self.menu.is_some() {
+            self.overlay_key(key, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.settings_open {
             if key == "escape" || (m.control && key == ",") {
                 self.settings_open = false;
@@ -762,13 +825,28 @@ impl Flow {
             "tab" if m.control => self.activate((self.active + 1) % self.tabs.len(), cx),
             "t" if m.control && m.shift => self.reopen(cx),
             "t" if m.control => self.open_tab(self.home.clone(), true, cx),
-            "w" | "f4" if m.control => self.close_tab(self.active, cx),
+            "w" | "f4" if m.control && !m.alt => self.close_tab(self.active, cx),
             "a" if m.control => {
                 let tab = &mut self.tabs[self.active];
                 tab.sel.all(&tab.entries);
                 self.selection_changed(false, cx);
                 cx.notify();
             }
+            "c" if m.control && m.shift => self.act(Act::CopyPath, window, cx),
+            "c" if m.control => self.act(Act::Copy, window, cx),
+            "x" if m.control => self.act(Act::Cut, window, cx),
+            "v" if m.control => self.act(Act::Paste, window, cx),
+            "z" if m.control => self.act(Act::Undo, window, cx),
+            "n" if m.control && m.shift => self.act(Act::NewFolder, window, cx),
+            "l" if m.control => self.act(Act::TypePath, window, cx),
+            "d" if m.alt => self.act(Act::TypePath, window, cx),
+            "f4" if plain => self.act(Act::TypePath, window, cx),
+            "f2" if plain => self.act(Act::Rename, window, cx),
+            "delete" if m.shift => self.act(Act::Erase, window, cx),
+            "delete" => self.act(Act::Delete, window, cx),
+            "enter" if m.alt => self.act(Act::Properties, window, cx),
+            "menu" => self.menu_by_key(window, cx),
+            "f10" if m.shift => self.menu_by_key(window, cx),
             "h" if m.control => self.change(cx, |s| s.show_hidden = !s.show_hidden),
             "," if m.control => {
                 self.settings_open = true;
@@ -849,4 +927,13 @@ fn digit(key: &str) -> Option<usize> {
 /// Takes a picture off the graphics card. Later, because the window may be busy right now.
 fn free(image: Arc<RenderImage>, cx: &mut Context<Flow>) {
     cx.defer(move |cx| cx.drop_image(image, None));
+}
+
+/// The window as Windows knows it. Zero elsewhere.
+fn native(window: &Window) -> isize {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+        _ => 0,
+    }
 }

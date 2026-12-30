@@ -39,8 +39,12 @@ impl Drop for Ole {
     }
 }
 
+/// The shell knows only its own slash.
+fn shell_path(path: &Path) -> Vec<u16> {
+    wide(path).into_iter().map(|c| if c == b'/' as u16 { b'\\' as u16 } else { c }).collect()
+}
 fn item(path: &Path) -> Result<IShellItem> {
-    let name = wide(path);
+    let name = shell_path(path);
     unsafe { SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None) }
 }
 fn path_of(item: &IShellItem) -> Option<PathBuf> {
@@ -143,7 +147,7 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
 
 /// Windows writes a path in more than one way.
 fn key(path: &Path) -> String {
-    path.to_string_lossy().trim_end_matches('\\').to_lowercase()
+    path.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase()
 }
 
 pub fn run(job: Job, owner: isize, shared: Arc<Shared>, quiet: bool) -> Outcome {
@@ -394,7 +398,7 @@ impl Ids {
     fn new(paths: &[PathBuf]) -> Result<Self> {
         let mut ids = Ids { full: Vec::new() };
         for path in paths {
-            let name = wide(path);
+            let name = shell_path(path);
             let mut id = std::ptr::null_mut();
             unsafe { SHParseDisplayName(PCWSTR(name.as_ptr()), None, &mut id, 0, None)? };
             ids.full.push(id);

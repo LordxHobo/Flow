@@ -2,12 +2,14 @@
 
 mod app;
 mod assets;
+mod field;
 mod files;
 mod media;
 mod platform;
 mod theme;
 mod view;
 mod watch;
+mod work;
 
 use gpui::*;
 use std::path::PathBuf;

@@ -55,6 +55,11 @@ impl Selection {
     pub fn all(&mut self, entries: &[Entry]) {
         self.names = entries.iter().map(|e| e.name.clone()).collect();
     }
+    pub fn set(&mut self, names: Vec<String>) {
+        self.cursor = names.first().cloned();
+        self.anchor = self.cursor.clone();
+        self.names = names.into_iter().collect();
+    }
     pub fn clear(&mut self) {
         *self = Selection::default();
     }

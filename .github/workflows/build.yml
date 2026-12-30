@@ -57,6 +57,18 @@ jobs:
           path: screenshot.png
           if-no-files-found: ignore
 
+      - name: Try it
+        if: github.ref == 'refs/heads/test'
+        continue-on-error: true
+        shell: pwsh
+        run: .github/try.ps1
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/test'
+        with:
+          name: shots
+          path: shots
+          if-no-files-found: ignore
+
       - name: Release
         if: github.ref == 'refs/heads/main'
         shell: bash

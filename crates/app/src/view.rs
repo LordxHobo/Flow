@@ -1,6 +1,7 @@
 //! How Flow looks. The measures are those of the approved mockup.
 use crate::app::{Content, Flow, Panel};
 use crate::theme::{self as t, c};
+use crate::work::{About, Act};
 use flow_core::format;
 use flow_core::history::{crumbs, title};
 use flow_core::kind::{Kind, type_label};
@@ -26,8 +27,26 @@ const ROOM_FOR_PANEL: f32 = 860.;
 struct DragTab(usize, SharedString);
 #[derive(Clone)]
 struct DragPin(usize, SharedString);
+/// Files. Which ones is in `Flow::work`; here is only the folder, if it is a single one, and what to
+/// write beside the pointer.
 #[derive(Clone)]
-struct DragFolder(PathBuf, SharedString);
+struct DragFiles(Option<PathBuf>, SharedString);
+
+/// Lets files be dropped here, from Flow or from anywhere else, to go into a folder.
+fn takes_files(d: Stateful<Div>, to: PathBuf, cx: &mut Context<Flow>) -> Stateful<Div> {
+    let (own, this, other) = (to.clone(), to.clone(), to);
+    d.drag_over::<DragFiles>(move |s, d, _, _| if d.0.as_ref() == Some(&own) { s } else { s.bg(c(0x3a2326)) })
+        .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(c(0x3a2326)))
+        .on_drop(cx.listener(move |f, _: &DragFiles, window, cx| {
+            cx.stop_propagation();
+            let from = std::mem::take(&mut f.work.dragged);
+            f.drop_on(from, this.clone(), window.modifiers(), cx);
+        }))
+        .on_drop(cx.listener(move |f, d: &ExternalPaths, window, cx| {
+            cx.stop_propagation();
+            f.drop_on(d.paths().to_vec(), other.clone(), window.modifiers(), cx);
+        }))
+}
 
 /// What hangs on the pointer while dragging.
 struct Ghost(SharedString, Point<Pixels>);
@@ -72,11 +91,43 @@ fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyVi
     move |_, cx| cx.new(|_| Tip(text.clone())).into()
 }
 
+/// The menu of a pin or a drive.
+fn menu_for(path: &Path, cx: &mut Context<Flow>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+    let path = path.to_path_buf();
+    cx.listener(move |f, e: &MouseDownEvent, _, cx| {
+        cx.stop_propagation();
+        f.show_menu(About::Place(path.clone()), e.position, cx);
+    })
+}
+
 fn icon(name: &str, size: f32, color: u32) -> Svg {
     svg().path(format!("icons/{name}.svg")).size(px(size)).flex_none().text_color(c(color))
 }
 fn pill() -> Div {
     div().bg(c(t::PANEL)).border_1().border_color(c(t::EDGE)).rounded(px(22.))
+}
+/// The shadow of what lies on top.
+fn under() -> Vec<BoxShadow> {
+    vec![BoxShadow::new(px(0.), px(18.), rgba(0x000000b0).into()).blur_radius(px(50.))]
+}
+/// A button of words.
+fn small(id: &'static str, label: &'static str) -> Stateful<Div> {
+    words(id, label, t::HOVER)
+}
+fn words(id: &'static str, label: &'static str, over: u32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .h(px(28.))
+        .px(px(12.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .rounded(px(14.))
+        .text_color(c(t::SOFT))
+        .hover(move |s| s.bg(c(over)))
+        .child(label)
 }
 fn dot(on: bool) -> Div {
     div().size(px(6.)).rounded_full().flex_none().when(on, |d| d.bg(c(t::RED)))
@@ -226,6 +277,10 @@ impl Render for Flow {
             // The row scrolls one frame after it is asked to.
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
+        if let Some(name) = self.rename_next.take() {
+            self.begin_rename(name, window, cx);
+        }
+        self.check_cut();
         let name = name_of(self.tab().history.at(), &self.home);
         if window.window_title() != name {
             window.set_window_title(&name);
@@ -239,6 +294,12 @@ impl Render for Flow {
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|f, _, _, cx| f.back(cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|f, _, _, cx| f.forward(cx)))
             .on_mouse_move(cx.listener(Self::drag_bar))
+            .on_drag_move::<DragFiles>(cx.listener(|f, e: &DragMoveEvent<DragFiles>, window, cx| {
+                // Out of the window: from here on it is a matter between programs.
+                if !Bounds::new(Point::default(), window.viewport_size()).contains(&e.event.position) {
+                    f.dragged_away(window, cx);
+                }
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|f, _, _, cx| {
@@ -269,8 +330,11 @@ impl Render for Flow {
                     .child(self.files(wide, cx))
                     .when(panel, |d| d.children(self.panel.as_ref().map(|p| self.preview(p)))),
             )
-            .child(self.bottom())
+            .child(self.bottom(cx))
             .when(self.settings_open, |d| d.child(self.settings_card(cx)))
+            .children(self.hints_card(wide, cx))
+            .children(self.menu_card(cx))
+            .children(self.confirm_card(cx))
     }
 }
 
@@ -351,6 +415,7 @@ impl Flow {
                                     .on_drag(DragTab(ix, label.clone()), |d, at, _, cx| cx.new(|_| Ghost(d.1.clone(), at)))
                                     .drag_over::<DragTab>(|s, _, _, _| s.bg(c(t::CHOSEN)))
                                     .on_drop(cx.listener(move |f, d: &DragTab, _, cx| f.move_tab(d.0, ix, cx)))
+                                    .map(|d| takes_files(d, tab.shown.clone(), cx))
                                     .when(on, |d| d.child(dot(true)))
                                     .child(div().min_w_0().truncate().child(label))
                                     .when(crosses || on, |d| {
@@ -420,6 +485,7 @@ impl Flow {
         let at = self.tab().history.at();
         let heading = |text: &'static str| div().px(px(12.)).pb(px(8.)).text_size(px(12.)).text_color(c(t::GREY)).child(text);
         let pins = self.pins();
+        let dragging = cx.has_active_drag();
         div().w(px(SIDEBAR)).flex_none().child(
             pill()
                 .id("sidebar")
@@ -427,8 +493,12 @@ impl Flow {
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .drag_over::<DragFolder>(|s, _, _, _| s.border_color(c(t::RED)))
-                .on_drop(cx.listener(|f, d: &DragFolder, _, cx| f.pin(d.0.clone(), None, cx)))
+                .drag_over::<DragFiles>(|s, d, _, _| if d.0.is_some() { s.border_color(c(t::RED)) } else { s })
+                .on_drop(cx.listener(|f, d: &DragFiles, _, cx| {
+                    if let Some(folder) = &d.0 {
+                        f.pin(folder.clone(), None, cx);
+                    }
+                }))
                 .on_drop(cx.listener(|f, d: &ExternalPaths, _, cx| {
                     for p in d.paths().iter().filter(|p| p.is_dir()) {
                         f.pin(p.clone(), None, cx);
@@ -457,6 +527,9 @@ impl Flow {
                             let group = SharedString::from(format!("pin-{ix}"));
                             div()
                                 .id(("pin", ix))
+                                .relative()
+                                // So that only one place at a time says that it will take what is dragged.
+                                .when(dragging, |d| d.occlude())
                                 .group(group.clone())
                                 .role(Role::Button)
                                 .aria_label(label.clone())
@@ -511,23 +584,46 @@ impl Flow {
                                 .on_mouse_down(MouseButton::Middle, cx.listener(move |f, _, _, cx| f.open_tab(tab.clone(), false, cx)))
                                 .on_drag(DragPin(ix, label), |d, at, _, cx| cx.new(|_| Ghost(d.1.clone(), at)))
                                 .drag_over::<DragPin>(|s, _, _, _| s.bg(c(t::CHOSEN)))
-                                .drag_over::<DragFolder>(|s, _, _, _| s.bg(c(t::CHOSEN)))
                                 .on_drop(cx.listener(move |f, d: &DragPin, _, cx| f.move_pin(d.0, ix, cx)))
-                                .on_drop(cx.listener(move |f, d: &DragFolder, _, cx| {
-                                    cx.stop_propagation();
-                                    f.pin(d.0.clone(), Some(ix), cx);
-                                }))
+                                .map(|d| takes_files(d, path.clone(), cx))
+                                .on_mouse_down(MouseButton::Right, menu_for(path, cx))
+                                // Between two pins a folder is pinned; on one, things go into it.
+                                .child(
+                                    div()
+                                        .id(("between", ix))
+                                        .when(dragging, |d| d.occlude())
+                                        .absolute()
+                                        .left(px(8.))
+                                        .right(px(8.))
+                                        .top(px(-7.))
+                                        .h(px(12.))
+                                        .drag_over::<DragFiles>(
+                                            |s, d, _, _| if d.0.is_some() { s.border_b_2().border_color(c(t::RED)) } else { s },
+                                        )
+                                        .on_drop(cx.listener(move |f, d: &DragFiles, _, cx| {
+                                            cx.stop_propagation();
+                                            if let Some(folder) = &d.0 {
+                                                f.pin(folder.clone(), Some(ix), cx);
+                                            }
+                                        })),
+                                )
                         }))
                         .child(div().h(px(18.)).flex_none())
                         .child(heading("Drives"))
                         .children(self.drives.iter().enumerate().map(|(ix, (root, drive))| {
                             let on = at == root;
                             let (go, tab) = (root.clone(), root.clone());
-                            let label: SharedString = drive.as_ref().map_or_else(|| title(root), |d| d.label.clone()).into();
+                            let letter = title(root);
+                            let label: SharedString = drive.as_ref().map_or_else(|| letter.clone(), |d| d.label.clone()).into();
+                            // A long name gives way, the letter does not.
+                            let name = label.strip_suffix(&format!(" ({letter})")).map(str::to_string);
                             let free = drive.as_ref().filter(|d| d.total > 0).map(|d| format!("{} free", format::size(d.free)));
                             let used = drive.as_ref().filter(|d| d.total > 0).map(|d| 1. - d.free as f32 / d.total as f32);
                             div()
                                 .id(("drive", ix))
+                                .when(dragging, |d| d.occlude())
+                                .map(|d| takes_files(d, root.clone(), cx))
+                                .on_mouse_down(MouseButton::Right, menu_for(root, cx))
                                 .role(Role::Button)
                                 .aria_label(label.clone())
                                 .flex()
@@ -543,7 +639,15 @@ impl Flow {
                                         .flex()
                                         .gap(px(8.))
                                         .justify_between()
-                                        .child(div().min_w_0().truncate().child(label))
+                                        .child(match name {
+                                            Some(name) => div()
+                                                .flex()
+                                                .min_w_0()
+                                                .gap(px(4.))
+                                                .child(div().min_w_0().truncate().child(name))
+                                                .child(div().flex_none().child(format!("({letter})"))),
+                                            None => div().child(label),
+                                        })
                                         .children(free.map(|f| div().flex_none().text_size(px(12.)).text_color(c(t::GREY)).child(f))),
                                 )
                                 .child(div().h(px(3.)).rounded(px(2.)).bg(c(0x2a2727)).children(used.map(|u| {
@@ -623,7 +727,31 @@ impl Flow {
             .flex_col()
             .overflow_hidden()
             .pb(px(8.))
-            .on_mouse_down(MouseButton::Left, cx.listener(|f, _, _, cx| f.deselect(cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|f, _, window, cx| {
+                    window.focus(&f.focus, cx);
+                    f.deselect(cx)
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|f, e: &MouseDownEvent, window, cx| {
+                    window.focus(&f.focus, cx);
+                    f.deselect(cx);
+                    f.show_menu(About::Space, e.position, cx);
+                }),
+            )
+            .on_drop(cx.listener(|f, _: &DragFiles, window, cx| {
+                // Only with Ctrl, to make copies beside the originals.
+                let (from, to) = (std::mem::take(&mut f.work.dragged), f.tab().shown.clone());
+                f.drop_on(from, to, window.modifiers(), cx);
+            }))
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(c(t::RED)))
+            .on_drop(cx.listener(|f, d: &ExternalPaths, window, cx| {
+                let to = f.tab().shown.clone();
+                f.drop_on(d.paths().to_vec(), to, window.modifiers(), cx);
+            }))
             .child(
                 div()
                     .flex()
@@ -632,37 +760,74 @@ impl Flow {
                     .pl(px(14.))
                     .pr(px(12.))
                     .flex_none()
-                    .child(div().flex().flex_1().min_w_0().overflow_hidden().items_center().children(
-                        steps.into_iter().enumerate().filter(|(i, _)| !hide.contains(i)).map(|(i, (name, path))| {
-                            let cut = !hide.is_empty() && i == 0;
+                    .map(|d| match &self.path {
+                        Some(bar) => d.child(
                             div()
+                                .flex_1()
+                                .min_w_0()
+                                .mr(px(12.))
+                                .px(px(14.))
+                                .py(px(7.))
+                                .rounded(px(18.))
+                                .bg(c(t::BACK))
+                                .border_1()
+                                .border_color(c(if bar.wrong { t::RED } else { 0x3a3636 }))
+                                .text_size(px(14.))
+                                .child(bar.field.clone()),
+                        ),
+                        None => d.child(
+                            div()
+                                .id("way")
                                 .flex()
+                                .flex_1()
+                                .h_full()
+                                .min_w_0()
+                                .overflow_hidden()
                                 .items_center()
-                                .min_w(px(24.))
-                                .child(
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|f, _, window, cx| {
+                                        cx.stop_propagation();
+                                        f.type_path(window, cx);
+                                    }),
+                                )
+                                .children(steps.into_iter().enumerate().filter(|(i, _)| !hide.contains(i)).map(|(i, (name, path))| {
+                                    let cut = !hide.is_empty() && i == 0;
                                     div()
-                                        .id(("step", i))
-                                        .role(Role::Button)
-                                        .h(px(32.))
-                                        .px(px(9.))
-                                        .min_w_0()
                                         .flex()
                                         .items_center()
-                                        .rounded(px(16.))
-                                        .text_size(px(15.))
-                                        .map(|d| {
-                                            if i == last {
-                                                d.font_weight(FontWeight::SEMIBOLD)
-                                            } else {
-                                                d.font_weight(FontWeight::MEDIUM).text_color(c(t::GREY)).hover(|s| s.bg(c(t::HOVER)))
-                                            }
+                                        .min_w(px(24.))
+                                        .child(
+                                            div()
+                                                .id(("step", i))
+                                                .role(Role::Button)
+                                                .h(px(32.))
+                                                .px(px(9.))
+                                                .min_w_0()
+                                                .flex()
+                                                .items_center()
+                                                .rounded(px(16.))
+                                                .text_size(px(15.))
+                                                .map(|d| {
+                                                    if i == last {
+                                                        d.font_weight(FontWeight::SEMIBOLD)
+                                                    } else {
+                                                        d.font_weight(FontWeight::MEDIUM)
+                                                            .text_color(c(t::GREY))
+                                                            .hover(|s| s.bg(c(t::HOVER)))
+                                                    }
+                                                })
+                                                .child(div().truncate().child(name))
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                .map(|d| takes_files(d, path.clone(), cx))
+                                                .on_click(cx.listener(move |f, _, _, cx| f.go(path.clone(), cx))),
+                                        )
+                                        .when(i != last, |d| {
+                                            d.child(div().text_color(c(t::FAINT)).child(if cut { "/  …  /" } else { "/" }))
                                         })
-                                        .child(div().truncate().child(name))
-                                        .on_click(cx.listener(move |f, _, _, cx| f.go(path.clone(), cx))),
-                                )
-                                .when(i != last, |d| d.child(div().text_color(c(t::FAINT)).child(if cut { "/  …  /" } else { "/" })))
-                        }),
-                    ))
+                                })),
+                        ),
+                    })
                     .child(
                         toggle("list", "list", "List view", !grid)
                             .tooltip(tip("List"))
@@ -746,7 +911,7 @@ impl Flow {
             .aria_label(entry.name.clone())
             .aria_selected(on)
             .map(|d| if on { d.bg(c(t::CHOSEN)) } else { d.hover(|s| s.bg(c(t::HOVER))) })
-            .when(entry.hidden, |d| d.opacity(0.55))
+            .when(entry.hidden || self.is_cut(&path), |d| d.opacity(0.5))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |f, event: &MouseDownEvent, window, cx| {
@@ -755,16 +920,60 @@ impl Flow {
                     cx.stop_propagation();
                 }),
             )
-            .on_click(cx.listener(|f, event: &ClickEvent, _, cx| {
-                if event.click_count() == 2 {
-                    f.double_click(cx);
-                }
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |f, event: &MouseDownEvent, window, cx| {
+                    window.focus(&f.focus, cx);
+                    f.menu_on(ix, event.position, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_click(cx.listener(move |f, event: &ClickEvent, _, cx| match event.click_count() {
+                2 => f.double_click(cx),
+                1 if !event.modifiers().modified() => f.release(ix, cx),
+                _ => {}
             }))
+            .on_drag(
+                {
+                    let many = self.tab().sel.len();
+                    let all = on && many > 1;
+                    let label = if all { format::count(many, "item", "items") } else { entry.name.clone() };
+                    DragFiles((is_dir && !all).then(|| path.clone()), label.into())
+                },
+                {
+                    let flow = cx.entity().downgrade();
+                    move |d, at, _, cx| {
+                        flow.update(cx, |f, cx| {
+                            f.drag(ix);
+                            cx.notify();
+                        })
+                        .ok();
+                        cx.new(|_| Ghost(d.1.clone(), at))
+                    }
+                },
+            )
             .when(is_dir, |d| {
                 let tab = path.clone();
-                d.on_mouse_down(MouseButton::Middle, cx.listener(move |f, _, _, cx| f.open_tab(tab.clone(), false, cx)))
-                    .on_drag(DragFolder(path, entry.name.clone().into()), |d, at, _, cx| cx.new(|_| Ghost(d.1.clone(), at)))
+                let d = if cx.has_active_drag() { d.occlude() } else { d };
+                takes_files(d, path, cx)
+                    .on_mouse_down(MouseButton::Middle, cx.listener(move |f, _, _, cx| f.open_tab(tab.clone(), false, cx)))
             })
+    }
+
+    /// The name, or the field to change it in.
+    fn name(&self, e: &Entry) -> Div {
+        match &self.rename {
+            Some(r) if r.name == e.name => div()
+                .px(px(7.))
+                .py(px(2.))
+                .mx(px(-8.))
+                .rounded(px(9.))
+                .bg(c(t::BACK))
+                .border_1()
+                .border_color(c(t::RED))
+                .child(r.field.clone()),
+            _ => div().truncate().child(e.name.clone()),
+        }
     }
 
     fn rows(&mut self, range: Range<usize>, wide: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -784,16 +993,7 @@ impl Flow {
                     .px(px(14.))
                     .rounded(px(14.))
                     .child(div().w(px(28.)).flex_none().child(icon(name, 17., color)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .pr(px(16.))
-                            .truncate()
-                            .text_color(c(t::TEXT))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(e.name.clone()),
-                    )
+                    .child(div().flex_1().min_w_0().pr(px(16.)).text_color(c(t::TEXT)).font_weight(FontWeight::MEDIUM).child(self.name(e)))
                     .text_color(c(t::GREY))
                     .when(dates, |d| {
                         d.child(
@@ -852,7 +1052,7 @@ impl Flow {
                                     .when(!e.is_dir, |d| d.bg(c(t::TILE)))
                                     .child(picture),
                             )
-                            .child(div().w_full().truncate().text_center().font_weight(FontWeight::MEDIUM).child(e.name.clone())),
+                            .child(div().w_full().text_center().font_weight(FontWeight::MEDIUM).child(self.name(e))),
                     );
                 }
                 line.into_any_element()
@@ -971,7 +1171,7 @@ impl Flow {
 
     // ---- the bottom ----
 
-    fn bottom(&self) -> impl IntoElement {
+    fn bottom(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = self.tab();
         let sum: u64 = if tab.sel.is_empty() { 0 } else { tab.entries.iter().filter(|e| tab.sel.has(&e.name)).map(|e| e.size).sum() };
         let mut chosen = String::new();
@@ -993,7 +1193,178 @@ impl Flow {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(format::count(tab.entries.len(), "item", "items")))
                     .when(!chosen.is_empty(), |d| d.child(div().text_color(c(t::GREY)).child(chosen))),
             )
-            .children(self.toast.clone().map(|what| part().child(dot(true)).child(what)))
+            // A job that is over in a moment is not worth a pill.
+            .children(self.work.jobs.iter().filter(|j| j.since.elapsed().as_millis() > 250).take(2).map(|job| {
+                let (done, shared) = (job.shared.progress(), job.shared.clone());
+                let stopping = shared.stopped();
+                part()
+                    .pr(px(6.))
+                    .gap(px(14.))
+                    .max_w(px(480.))
+                    .child(dot(true))
+                    .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(job.label.clone()))
+                    .child(
+                        div()
+                            .w(px(120.))
+                            .h(px(3.))
+                            .flex_none()
+                            .rounded(px(2.))
+                            .bg(c(0x2a2727))
+                            .child(div().h_full().w(relative(done)).rounded(px(2.)).bg(c(t::TEXT))),
+                    )
+                    .child(div().w(px(34.)).flex_none().text_color(c(t::GREY)).child(format!("{:.0}%", done * 100.)))
+                    .child(small("stop", if stopping { "Stopping…" } else { "Cancel" }).on_click(move |_, _, _| shared.stop()))
+            }))
+            .children(self.toast.clone().map(|(what, undo)| {
+                part()
+                    .when(undo, |d| d.pr(px(6.)))
+                    .max_w(px(560.))
+                    .child(dot(true))
+                    .child(div().min_w_0().truncate().child(what))
+                    .when(undo, |d| d.child(small("undo", "Undo").on_click(cx.listener(|f, _, window, cx| f.act(Act::Undo, window, cx)))))
+            }))
+    }
+
+    // ---- what lies on top ----
+
+    fn hints_card(&self, wide: f32, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let bar = self.path.as_ref().filter(|b| !b.hints.is_empty())?;
+        Some(
+            div()
+                .id("hints")
+                .absolute()
+                .occlude()
+                .left(px(EDGE + SIDEBAR + GAP + 15.))
+                .top(px(EDGE + 44. + GAP + 54.))
+                .w(px((wide - 160.).clamp(200., 620.)))
+                .p(px(6.))
+                .rounded(px(20.))
+                .bg(c(t::RAISED))
+                .border_1()
+                .border_color(c(0x353131))
+                .shadow(under())
+                .children(bar.hints.iter().enumerate().map(|(ix, hint)| {
+                    let to = hint.clone();
+                    div()
+                        .id(("hint", ix))
+                        .flex()
+                        .items_center()
+                        .gap(px(11.))
+                        .h(px(34.))
+                        .px(px(12.))
+                        .rounded(px(14.))
+                        .when(bar.pick == Some(ix), |d| d.bg(c(t::CHOSEN)))
+                        .hover(|s| s.bg(c(t::HOVER)))
+                        .child(icon("folder", 15., t::SOFT))
+                        .child(div().min_w_0().truncate().child(title(hint)))
+                        // Before the field notices that it lost the keyboard.
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |f, _, window, cx| {
+                                cx.stop_propagation();
+                                f.go_typed(to.clone(), window, cx);
+                            }),
+                        )
+                })),
+        )
+    }
+
+    fn menu_card(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let menu = self.menu.as_ref()?;
+        let close = |f: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
+            f.menu = None;
+            cx.stop_propagation();
+            cx.notify();
+        };
+        let card = div()
+            .id("menu")
+            .role(Role::Menu)
+            .occlude()
+            .w(px(250.))
+            .p(px(6.))
+            .rounded(px(20.))
+            .bg(c(t::RAISED))
+            .border_1()
+            .border_color(c(0x353131))
+            .shadow(under())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .children(menu.items.iter().enumerate().map(|(ix, item)| {
+                let act = item.act;
+                div()
+                    .id(("entry", ix))
+                    .role(Role::MenuItem)
+                    .aria_label(item.label.clone())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(34.))
+                    .px(px(13.))
+                    .rounded(px(14.))
+                    .when(item.gap, |d| d.mt(px(8.)))
+                    .when(menu.pick == Some(ix), |d| d.bg(c(t::CHOSEN)))
+                    .map(|d| match item.on {
+                        true if act == Act::Delete => d.text_color(c(0xff7b80)),
+                        true => d,
+                        false => d.text_color(c(t::FAINT)),
+                    })
+                    .child(item.label.clone())
+                    .child(div().text_size(px(12.)).text_color(c(if item.on { t::GREY } else { t::FAINT })).child(item.key))
+                    .when(item.on, |d| {
+                        d.hover(|s| s.bg(c(t::HOVER))).on_click(cx.listener(move |f, _, window, cx| f.picked(act, window, cx)))
+                    })
+            }));
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, cx.listener(close))
+                .on_mouse_down(MouseButton::Right, cx.listener(close))
+                .child(anchored().position(menu.at).snap_to_window_with_margin(px(10.)).child(card)),
+        )
+    }
+
+    fn confirm_card(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let (question, more, yes) = self.confirm.as_ref()?.text();
+        let choice = |id: &'static str, label: &'static str, red: bool| {
+            let (back, over) = if red { (0xc93945, 0xd94652) } else { (t::CHOSEN, 0x353131) };
+            words(id, label, over)
+                .h(px(38.))
+                .px(px(20.))
+                .rounded(px(19.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .bg(c(back))
+                .text_color(c(0xffffff))
+        };
+        Some(
+            div().id("ask-shade").absolute().inset_0().occlude().bg(t::shade()).flex().items_center().justify_center().child(
+                div()
+                    .id("ask")
+                    .role(Role::AlertDialog)
+                    .aria_label(question.clone())
+                    .w(px(420.))
+                    .p(px(24.))
+                    .rounded(px(26.))
+                    .bg(c(t::RAISED))
+                    .border_1()
+                    .border_color(c(0x353131))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(div().text_size(px(16.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).child(question))
+                    .child(div().text_color(c(t::GREY)).child(more))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .pt(px(14.))
+                            .child(choice("no", "Cancel", false).on_click(cx.listener(|f, _, _, cx| f.answer(false, cx))))
+                            .child(choice("yes", yes, true).on_click(cx.listener(|f, _, _, cx| f.answer(true, cx)))),
+                    ),
+            ),
+        )
     }
 
     // ---- settings ----
