@@ -2,6 +2,7 @@
 
 mod app;
 mod assets;
+mod files;
 mod media;
 mod platform;
 mod theme;
