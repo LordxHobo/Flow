@@ -1,0 +1,70 @@
+name: Build Flow
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --workspace --release
+
+      - name: Build
+        run: cargo build --release -p flow
+
+      # Only tells whether it starts and what it looks like. Graphics on this machine are not those
+      # of a real one, so a failure here does not stop the build.
+      - name: Start it once
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $env:FLOW_DATA = "$env:RUNNER_TEMP\flow"
+          $p = Start-Process target\release\Flow.exe -ArgumentList 'C:\Windows' -PassThru
+          Start-Sleep 12
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size)
+          $i.Save("$pwd\screenshot.png")
+          if ($p.HasExited) { throw "Flow closed by itself with code $($p.ExitCode)" }
+          "Memory: {0:N0} MB" -f ($p.WorkingSet64 / 1MB)
+          Stop-Process $p
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Flow
+          path: target/release/Flow.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshot
+          path: screenshot.png
+          if-no-files-found: ignore
+
+      - name: Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          if gh release view "$v" >/dev/null 2>&1; then
+            gh release upload "$v" target/release/Flow.exe --clobber
+          else
+            gh release create "$v" target/release/Flow.exe --title "Flow $v" --target "$GITHUB_SHA" --notes "Download Flow.exe and run it. Nothing to install."
+          fi
