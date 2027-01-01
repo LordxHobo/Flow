@@ -73,7 +73,7 @@ pub struct Outcome {
     /// Where things are now, to select them.
     pub made: Vec<PathBuf>,
     pub error: Option<String>,
-    /// How many were only begun, because it was stopped: folders, as a rule.
+    /// How many of those are not complete, because it was stopped: folders, as a rule.
     pub part: usize,
 }
 

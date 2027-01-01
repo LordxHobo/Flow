@@ -240,6 +240,7 @@ fn stopping_halfway_to_another_drive() {
     }
     let (tree, part) = (d.0.join("tree"), to.0.join("tree"));
     let out = stop_when(Job::Move { from: vec![tree.clone()], to: to.0.clone() }, |_| files_in(&part) > 20);
+    assert_eq!(out.part, 1);
     println!("{} stayed and {} went", files_in(&tree), files_in(&part));
     let all: std::collections::HashSet<_> =
         [&tree, &part].iter().flat_map(|p| std::fs::read_dir(p).into_iter().flatten().flatten()).map(|e| e.file_name()).collect();

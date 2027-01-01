@@ -168,6 +168,16 @@ thread_local! {
     static PLAN: RefCell<Option<(Job, HashSet<String>)>> = const { RefCell::new(None) };
 }
 
+/// Whether something of a folder did not make it. Windows calls a folder copied as soon as there is
+/// one, before anything is in it. Looks no further than the first thing that is missing.
+fn lacks(was: &Path, is: &Path) -> bool {
+    if !was.is_dir() {
+        return is.symlink_metadata().is_err();
+    }
+    let Ok(things) = std::fs::read_dir(was) else { return false };
+    things.flatten().any(|t| lacks(&t.path(), &is.join(t.file_name())))
+}
+
 fn settle(out: &mut Outcome, pairs: Vec<(PathBuf, PathBuf)>) {
     let Some((job, taken)) = PLAN.take() else { return };
     // Folders report what is in them as well. Only what was asked for counts.
@@ -190,19 +200,22 @@ fn settle(out: &mut Outcome, pairs: Vec<(PathBuf, PathBuf)>) {
     };
     match job {
         Job::Copy { from, to } => {
-            let all = asked(&from);
-            let mut done = new(&all);
-            done.extend(begun(&from, &to, &all));
-            out.part = done.len() - new(&all).len();
-            out.done = Some(Done::Copied(done.into_iter().map(|p| p.1).collect()));
+            let mut all = asked(&from);
+            out.part = all.last().filter(|(was, is)| stopped && lacks(was, is)).iter().count();
+            let begun = begun(&from, &to, &all);
+            out.part += begun.len();
+            all.extend(begun);
+            out.done = Some(Done::Copied(new(&all).into_iter().map(|p| p.1).collect()));
             out.made = all.into_iter().map(|p| p.1).collect();
         }
         Job::Move { from, to } => {
-            let all = asked(&from);
-            let mut done = new(&all);
-            done.extend(begun(&from, &to, &all));
-            out.part = done.len() - new(&all).len();
-            out.done = Some(Done::Moved(done));
+            let mut all = asked(&from);
+            // What has moved completely is no longer where it was.
+            out.part = all.iter().filter(|(was, _)| stopped && was.symlink_metadata().is_ok()).count();
+            let begun = begun(&from, &to, &all);
+            out.part += begun.len();
+            all.extend(begun);
+            out.done = Some(Done::Moved(new(&all)));
             out.made = all.into_iter().map(|p| p.1).collect();
         }
         Job::Recycle(from) => out.done = Some(Done::Recycled(asked(&from))),

@@ -176,7 +176,7 @@ impl Flow {
         self.load(self.active, cx).detach();
 
         let error = out.error.as_deref();
-        let whole = out.made.len();
+        let whole = out.made.len().saturating_sub(out.part);
         let done = out.done.filter(|d| !d.is_empty());
         let kept = done.clone();
         let number = if undoing { None } else { done.and_then(|d| self.work.undo.push(d)) };
