@@ -232,14 +232,18 @@ const ASKED: u32 = 200;
 
 impl Pdf {
     pub fn open(path: &Path) -> Option<Pdf> {
+        Self::try_open(path).ok()
+    }
+    pub fn try_open(path: &Path) -> Result<Pdf> {
         let _com = Com::new();
-        let stream: IRandomAccessStream = unsafe { CreateRandomAccessStreamOverStream(&Open::stream(path)?, BSOS_DEFAULT) }.ok()?;
-        let doc = PdfDocument::LoadFromStreamAsync(&stream).ok()?.join().ok()?;
-        let count = doc.PageCount().ok()?;
+        let stream: IRandomAccessStream =
+            unsafe { CreateRandomAccessStreamOverStream(&Open::stream(path).ok_or(STG_E_FILENOTFOUND)?, BSOS_DEFAULT) }?;
+        let doc = PdfDocument::LoadFromStreamAsync(&stream)?.join()?;
+        let count = doc.PageCount()?;
         let size = |ix| doc.GetPage(ix).and_then(|p| p.Size()).map(|s| (s.Width.max(1.), s.Height.max(1.)));
-        let first = size(0).ok()?;
+        let first = size(0)?;
         let sizes = (0..count).map(|ix| if ix < ASKED { size(ix).unwrap_or(first) } else { first }).collect();
-        Some(Pdf { doc, sizes })
+        Ok(Pdf { doc, sizes })
     }
     pub fn page(&self, ix: usize, width: u32) -> Option<Pixels> {
         const BMP: GUID = GUID::from_u128(0x69be8bb4_d66d_47c8_865a_ed1589433782);
@@ -404,6 +408,12 @@ impl Sheet {
     }
 }
 
+/// Whether there is a new picture. What the binding makes of the answer does not tell "not yet" from "yes".
+fn ticked(engine: &IMFMediaEngine) -> bool {
+    let mut at = 0i64;
+    unsafe { (Interface::vtable(engine).OnVideoStreamTick)(Interface::as_raw(engine), &mut at) == S_OK }
+}
+
 /// Shut down whichever way the thread ends.
 struct Engine(IMFMediaEngine);
 impl Drop for Engine {
@@ -449,6 +459,8 @@ pub fn play(path: &Path, sound_only: bool, own: Sender<Order>, heard: &Receiver<
     let mut told = Instant::now();
     // Its picture is asked for again at another size, without a new one having come.
     let again = Cell::new(false);
+    // Before the first one there is only black.
+    let mut seen = false;
     loop {
         let playing = unsafe { !engine.IsPaused().as_bool() && !engine.IsEnded().as_bool() };
         let first = if playing || busy.elapsed() < SETTLE {
@@ -486,7 +498,9 @@ pub fn play(path: &Path, sound_only: bool, own: Sender<Order>, heard: &Receiver<
         }
         let mut frame = None;
         unsafe {
-            if !sound_only && engine.HasVideo().as_bool() && (engine.OnVideoStreamTick().is_ok_and(|t| t >= 0) || again.get()) {
+            let new = !sound_only && ticked(engine);
+            seen |= new;
+            if new || (seen && again.get()) {
                 let (mut w, mut h) = (0, 0);
                 if engine.GetNativeVideoSize(Some(&mut w), Some(&mut h)).is_ok() && w > 0 && h > 0 {
                     // Pixels are not square in every video.

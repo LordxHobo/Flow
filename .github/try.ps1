@@ -95,10 +95,11 @@ ffmpeg -v error -y -f lavfi -i testsrc2=s=3000x2000 -frames:v 1 "$v\d.jpg"
 ffmpeg -v error -y -f lavfi -i testsrc2=s=640x480:r=30:d=10 -c:v libvpx-vp9 "$v\e.webm"
 Copy-Item C:\Windows\explorer.exe "$v\f.exe"
 $lines = (0..30 | ForEach-Object { "BT /F1 14 Tf 60 $(700 - 20 * $_) Td (Line $_ of a page in a PDF) Tj ET" }) -join "`n"
-$pages = 1..5
-$pdf = "%PDF-1.4`n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj`n2 0 obj<</Type/Pages/Kids[$(($pages | ForEach-Object { "$($_ + 9) 0 R" }) -join ' ')]/Count 5>>endobj`n3 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj`n4 0 obj<</Length $($lines.Length)>>stream`n$lines`nendstream endobj`n"
-foreach ($n in $pages) { $pdf += "$($n + 9) 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 3 0 R>>>>/Contents 4 0 R>>endobj`n" }
-[IO.File]::WriteAllText("$v\a.pdf", $pdf + "trailer<</Root 1 0 R>>`n")
+$parts = @('<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Kids[5 0 R 6 0 R 7 0 R 8 0 R 9 0 R]/Count 5>>', '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>', "<</Length $($lines.Length)>>`nstream`n$lines`nendstream")
+1..5 | ForEach-Object { $parts += '<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 3 0 R>>>>/Contents 4 0 R>>' }
+$pdf = "%PDF-1.4`n"; $table = "xref`n0 10`n0000000000 65535 f `n"; $n = 0
+foreach ($part in $parts) { $n++; $table += "{0:d10} 00000 n `n" -f $pdf.Length; $pdf += "$n 0 obj`n$part`nendobj`n" }
+[IO.File]::WriteAllText("$v\a.pdf", $pdf + $table + "trailer`n<</Size 10/Root 1 0 R>>`nstartxref`n$($pdf.Length)`n%%EOF`n")
 Get-ChildItem $v | ForEach-Object { "$($_.Name) $($_.Length)" }
 '{"view":"grid","restore_tabs":false,"window":{"x":0,"y":0,"w":1010,"h":720}}' | Set-Content C:\flowdata\Flow\settings.json
 $p = Start-Process target\release\Flow.exe -ArgumentList $v -PassThru; Start-Sleep 9

@@ -101,7 +101,8 @@ fn sound() {
     player.tell(Order::Play(true));
     // A machine without a sound card cannot play it, and has to say so.
     assert!(wait(&player, |s| s.failed || s.now > 0.5));
-    println!("sound: failed {} at {}", player.state().failed, player.state().now);
+    let s = player.state();
+    println!("sound: failed {} at {}", s.failed, s.now);
 }
 #[test]
 fn what_is_no_video_fails() {
@@ -129,21 +130,30 @@ fn small_pictures() {
 }
 
 /// Two pages, the second one wide and dark.
-const PDF: &str = "%PDF-1.4
-1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
-2 0 obj<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>endobj
-3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 400]>>endobj
-4 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 200]/Contents 5 0 R>>endobj
-5 0 obj<</Length 28>>stream
-0 0 1 rg 0 0 400 200 re f   
-endstream endobj
-trailer<</Root 1 0 R>>
-";
+fn pdf() -> Vec<u8> {
+    let parts = [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>",
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 400]/Resources<<>>>>",
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 200]/Resources<<>>/Contents 5 0 R>>",
+        "<</Length 26>>\nstream\n0 0 1 rg 0 0 400 200 re f \nendstream",
+    ];
+    let (mut all, mut at) = (String::from("%PDF-1.4\n"), Vec::new());
+    for (n, part) in parts.iter().enumerate() {
+        at.push(all.len());
+        all += &format!("{} 0 obj\n{part}\nendobj\n", n + 1);
+    }
+    let table = all.len();
+    all += "xref\n0 6\n0000000000 65535 f \n";
+    at.iter().for_each(|a| all += &format!("{a:010} 00000 n \n"));
+    all += &format!("trailer\n<</Size 6/Root 1 0 R>>\nstartxref\n{table}\n%%EOF\n");
+    all.into_bytes()
+}
 #[test]
 fn pdf_pages() {
     let file = dir().join("a.pdf");
-    std::fs::write(&file, PDF).unwrap();
-    let pdf = Pdf::open(&file).expect("opens");
+    std::fs::write(&file, pdf()).unwrap();
+    let pdf = Pdf::try_open(&file).expect("opens");
     assert_eq!(pdf.sizes.len(), 2);
     assert!((pdf.sizes[0].1 / pdf.sizes[0].0 - 2.).abs() < 0.02);
     let first = pdf.page(0, 100).unwrap();

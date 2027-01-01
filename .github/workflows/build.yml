@@ -26,6 +26,7 @@ jobs:
         run: if (-not (Get-Command ffmpeg -ErrorAction Ignore)) { choco install ffmpeg -y --no-progress | Select-Object -Last 3 }
 
       - name: Test
+        timeout-minutes: 15
         run: cargo test --workspace --release -- --nocapture
 
       - name: Build
