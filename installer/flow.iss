@@ -33,11 +33,13 @@ ChangesAssociations=yes
 #if Ver >= 0x06060000
 WizardStyle=modern dark
 WizardSmallImageFile=flow-58.png,flow-87.png,flow-116.png
+WizardImageFile=side-164.png,side-246.png,side-328.png
 #else
 WizardStyle=modern
 #endif
 
 [Messages]
+ButtonNext=&Install
 WizardSelectTasks=Install Flow
 SelectTasksDesc=Only for you, and without an administrator.
 SelectTasksLabel2=What would you like to add?
