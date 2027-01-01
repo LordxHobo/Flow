@@ -174,6 +174,81 @@ fn stopping_stops() {
     assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
 }
 
+/// Starts a job, stops it once `when` is true, and gives what came of it.
+#[cfg(windows)]
+fn stop_when(job: Job, when: impl Fn(&Shared) -> bool) -> Outcome {
+    let shared = Arc::new(Shared::default());
+    let s = shared.clone();
+    let work = std::thread::spawn(move || run(job, 0, s, true));
+    while !when(&shared) && !work.is_finished() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    shared.stop();
+    let out = work.join().unwrap();
+    println!("stopped at {:.3}: {out:?}", shared.progress());
+    assert_eq!(out.error.as_deref(), Some(""), "stopped, and not finished");
+    out
+}
+#[cfg(windows)]
+fn files_in(p: &Path) -> usize {
+    std::fs::read_dir(p).map_or(0, |d| d.count())
+}
+
+#[cfg(windows)]
+#[test]
+fn stopping_in_one_big_file() {
+    let d = Dir::new();
+    let big = d.0.join("big.bin");
+    std::fs::File::create(&big).unwrap().set_len(6 << 30).unwrap();
+    let to = d.dir("to");
+    let there = to.join("big.bin");
+    let out = stop_when(Job::Copy { from: vec![big.clone()], to: to.clone() }, |s| there.exists() && s.progress() > 0.02);
+    println!("left behind: {:?}", there.metadata().map(|m| m.len()));
+    assert!(!there.exists(), "half a file is of no use: {out:?}");
+    assert!(big.exists() && out.made.is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn stopping_in_a_folder() {
+    let d = Dir::new();
+    for i in 0..400 {
+        d.file(&format!("tree/{i}.bin"), &"x".repeat(200_000));
+    }
+    let (tree, to) = (d.0.join("tree"), d.dir("to"));
+    let part = to.join("tree");
+    let out = stop_when(Job::Copy { from: vec![tree.clone()], to: to.clone() }, |_| files_in(&part) > 20);
+    assert!(part.exists() && files_in(&part) < 400);
+    assert_eq!((out.part, out.done.clone()), (1, Some(Done::Copied(vec![part.clone()]))));
+    undo(Outcome { error: None, ..out });
+    assert!(!part.exists());
+    assert_eq!(files_in(&tree), 400);
+}
+
+/// To another drive, because within one a folder moves in an instant.
+#[cfg(windows)]
+#[test]
+fn stopping_halfway_to_another_drive() {
+    let Some(other) = ["D:\\", "E:\\"].map(PathBuf::from).into_iter().find(|p| std::fs::create_dir(p.join("flow-try")).is_ok()) else {
+        println!("no other drive to try it with");
+        return;
+    };
+    let to = Dir(other.join("flow-try"));
+    let d = Dir::new();
+    for i in 0..400 {
+        d.file(&format!("tree/{i}.bin"), &"x".repeat(200_000));
+    }
+    let (tree, part) = (d.0.join("tree"), to.0.join("tree"));
+    let out = stop_when(Job::Move { from: vec![tree.clone()], to: to.0.clone() }, |_| files_in(&part) > 20);
+    println!("{} stayed and {} went", files_in(&tree), files_in(&part));
+    let all: std::collections::HashSet<_> =
+        [&tree, &part].iter().flat_map(|p| std::fs::read_dir(p).into_iter().flatten().flatten()).map(|e| e.file_name()).collect();
+    assert_eq!(all.len(), 400, "nothing is lost");
+    undo(Outcome { error: None, ..out });
+    assert_eq!(files_in(&tree), 400, "everything is back");
+    assert!(!part.exists());
+}
+
 #[test]
 fn a_missing_file_is_an_error() {
     let d = Dir::new();

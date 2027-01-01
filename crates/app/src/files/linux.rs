@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 pub fn run(job: Job, _: isize, shared: Arc<Shared>, _: bool) -> Outcome {
     let mut out = Outcome::default();
     let result = work(job, &shared, &mut out);
-    out.error = result.err().map(|e| e.to_string());
+    out.error = result.err().map(|e| e.to_string()).or(shared.stopped().then(String::new));
     out
 }
 
@@ -132,5 +132,6 @@ pub fn windows_menu(_: Vec<PathBuf>, _: Option<PathBuf>) -> Picked {
     Picked::Other
 }
 pub fn properties(_: Vec<PathBuf>) {}
+pub fn take_drops(_: isize) {}
 pub fn open_with(_: PathBuf) {}
 pub fn drag_out(_: &[PathBuf]) {}

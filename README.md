@@ -17,6 +17,7 @@ Windows may warn about it the first time: **More info**, then **Run anyway**.
 | `Enter` · `Ctrl+Enter` | open · open the folder in a new tab |
 | Any letter | jump to the next name that starts with it |
 | `Ctrl+A` · `Shift` or `Ctrl` with a click | select all · select several |
+| Drag from an empty spot, or from a row beside its name | select with a box, with `Ctrl` to add |
 | `Ctrl+C` · `Ctrl+X` · `Ctrl+V` | copy · cut · paste, also to and from Explorer |
 | `Ctrl+Shift+C` | copy the path |
 | `F2` · `Ctrl+Shift+N` | rename · new folder |

@@ -1,4 +1,5 @@
 //! Changing files from the window: jobs and undoing them, renaming, typing a path, menus, dropping.
+use crate::aim;
 use crate::app::Flow;
 use crate::field::{Field, Typed};
 use crate::files::{self, Job, Outcome, Picked, Shared};
@@ -174,33 +175,56 @@ impl Flow {
         }
         self.load(self.active, cx).detach();
 
+        let error = out.error.as_deref();
+        let whole = out.made.len();
         let done = out.done.filter(|d| !d.is_empty());
-        match (&out.error, &done) {
-            // Empty when it was stopped on purpose.
-            (Some(e), _) if !e.is_empty() => self.say(e.clone().into(), cx),
+        let kept = done.clone();
+        let number = if undoing { None } else { done.and_then(|d| self.work.undo.push(d)) };
+        let button = |label| number.map(|n| (n, label));
+        // Empty when it was stopped on purpose, in Flow or in a question from Windows.
+        if error == Some("") {
+            if let Some((text, label)) = stopped(&job, kept.as_ref(), whole, out.part, undoing) {
+                self.say_with(text.into(), button(label), 20, cx);
+            }
+            cx.notify();
+            return;
+        }
+        match (error, &kept) {
+            (Some(e), _) => self.say_with(e.to_string().into(), button("Undo"), 12, cx),
             _ if undoing => self.say("Undone".into(), cx),
             (_, Some(Done::Recycled(v))) => {
                 let v: Vec<PathBuf> = v.iter().map(|p| p.0.clone()).collect();
-                self.say_with(format!("{} moved to the Recycle Bin", what(&v)).into(), true, cx);
+                self.say_with(format!("{} moved to the Recycle Bin", what(&v)).into(), button("Undo"), 7, cx);
             }
             // Where it went is not on screen, so it is said.
             (_, Some(Done::Copied(v))) if v[0].parent() != Some(&here) => {
                 let to = v[0].parent().map(title).unwrap_or_default();
-                self.say_with(format!("{} copied to {to}", what(v)).into(), true, cx);
+                self.say_with(format!("{} copied to {to}", what(v)).into(), button("Undo"), 7, cx);
             }
             (_, Some(Done::Moved(v))) if v[0].1.parent() != Some(&here) => {
                 let to = v[0].1.parent().map(title).unwrap_or_default();
                 let v: Vec<PathBuf> = v.iter().map(|p| p.0.clone()).collect();
-                self.say_with(format!("{} moved to {to}", what(&v)).into(), true, cx);
+                self.say_with(format!("{} moved to {to}", what(&v)).into(), button("Undo"), 7, cx);
             }
             _ => {}
         }
-        if let Some(done) = done
-            && !undoing
-        {
-            self.work.undo.push(done);
-        }
         cx.notify();
+    }
+
+    /// Takes back one thing, or the last one.
+    pub fn undo(&mut self, number: Option<u64>, cx: &mut Context<Self>) {
+        let done = match number {
+            Some(n) => self.work.undo.take(n),
+            None => self.work.undo.pop(),
+        };
+        self.toast = None;
+        match done {
+            Some(done) => {
+                let label = format!("Undoing {}", done.word());
+                self.start(done.back().into(), label, true, cx);
+            }
+            None => self.say("Nothing to undo".into(), cx),
+        }
     }
 
     /// The entry after those that go, or the one before.
@@ -309,15 +333,18 @@ impl Flow {
         let Some(entry) = tab.entries.get(ix) else { return };
         self.work.dragged = if tab.sel.has(&entry.name) { self.chosen() } else { vec![tab.shown.join(&entry.name)] };
     }
-    /// Within a drive things are moved and to another they are copied. Ctrl always copies, Shift
-    /// always moves.
-    pub fn drop_on(&mut self, from: Vec<PathBuf>, to: PathBuf, keys: Modifiers, cx: &mut Context<Self>) {
+    /// `outside`: it comes from another program.
+    pub fn drop_on(&mut self, from: Vec<PathBuf>, to: PathBuf, outside: bool, window: &Window, cx: &mut Context<Self>) {
         // Back where it was taken from.
         if from.is_empty() || from.contains(&to) {
             return;
         }
-        let copy = keys.control || (!keys.shift && !from.iter().all(|f| names::same_drive(f, &to)));
-        self.put(from, to, copy, cx);
+        match aim::kind(&from, &to, outside, window.modifiers()) {
+            names::Drop::Copy => drop(self.put(from, to, true, cx)),
+            names::Drop::Move => drop(self.put(from, to, false, cx)),
+            names::Drop::Nothing if names::swallows_itself(&from, &to) => self.say("A folder can't go into itself".into(), cx),
+            names::Drop::Nothing => {}
+        }
     }
     pub fn dragged_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = std::mem::take(&mut self.work.dragged);
@@ -672,14 +699,7 @@ impl Flow {
                 self.menu_paste = false;
                 self.paste(to, cx);
             }
-            Act::Undo => match self.work.undo.pop() {
-                Some(done) => {
-                    self.toast = None;
-                    let label = format!("Undoing {}", done.word());
-                    self.start(done.back().into(), label, true, cx);
-                }
-                None => self.say("Nothing to undo".into(), cx),
-            },
+            Act::Undo => self.undo(None, cx),
             Act::NewFolder => self.new_folder(cx),
             Act::TypePath => self.type_path(window, cx),
             Act::Refresh => self.load(self.active, cx).detach(),
@@ -725,5 +745,54 @@ impl Flow {
             Act::More => self.more(paths, None, cx),
         }
         cx.notify();
+    }
+}
+
+/// What to say after a stop, and what the button about it is called. Nothing when nothing happened
+/// that is worth it.
+fn stopped(job: &Job, done: Option<&Done>, whole: usize, part: usize, undoing: bool) -> Option<(String, &'static str)> {
+    if undoing {
+        return Some(("Stopped. Not everything was put back".into(), ""));
+    }
+    let (from, word, one, many) = match job {
+        Job::Copy { from, .. } => (from, "copied", "Remove it", "Remove them"),
+        Job::Move { from, .. } => (from, "moved", "Move it back", "Move them back"),
+        Job::Recycle(from) => (from, "deleted", "Bring it back", "Bring them back"),
+        Job::Erase(_) => return Some(("Stopped. What was deleted until then is gone".into(), "")),
+        _ => return None,
+    };
+    // Only what is new can be taken back, and the button is about that.
+    let new = match done {
+        Some(Done::Copied(v)) => v.len(),
+        Some(Done::Moved(v) | Done::Recycled(v)) => v.len(),
+        _ => 0,
+    };
+    let whole = if matches!(job, Job::Recycle(_)) { new } else { whole };
+    let text = match (whole, part, from.as_slice()) {
+        (0, 0, _) => format!("Stopped. Nothing was {word}"),
+        (0, _, [single]) => format!("Stopped. Part of {} was {word}", what(std::slice::from_ref(single))),
+        _ => format!("Stopped. {whole} of {} {word}", count(from.len(), "item", "items")),
+    };
+    Some((text, if new == 1 { one } else { many }))
+}
+
+#[cfg(test)]
+mod tests {
+    // Not everything: GPUI has a `test` of its own.
+    use super::{Done, Job, PathBuf, stopped};
+
+    #[test]
+    fn after_a_stop() {
+        let p = |n: usize| (0..n).map(|i| PathBuf::from(format!("/a/{i}"))).collect::<Vec<_>>();
+        let copy = |n| Job::Copy { from: p(n), to: "/b".into() };
+        let say = |job: &Job, done: Option<Done>, whole, part| stopped(job, done.as_ref(), whole, part, false).unwrap();
+        assert_eq!(say(&copy(40), Some(Done::Copied(p(12))), 12, 0), ("Stopped. 12 of 40 items copied".into(), "Remove them"));
+        assert_eq!(say(&copy(1), None, 0, 0).0, "Stopped. Nothing was copied");
+        assert_eq!(say(&copy(1), Some(Done::Copied(p(1))), 0, 1), ("Stopped. Part of “0” was copied".into(), "Remove it"));
+        let moved = Done::Moved(vec![("/a/0".into(), "/b/0".into()), ("/a/1".into(), "/b/1".into())]);
+        assert_eq!(
+            say(&Job::Move { from: p(5), to: "/b".into() }, Some(moved), 1, 1),
+            ("Stopped. 1 of 5 items moved".into(), "Move them back")
+        );
     }
 }

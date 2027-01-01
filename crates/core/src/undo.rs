@@ -51,24 +51,34 @@ impl Done {
     }
 }
 
+/// Each has a number, so that a button about one thing never takes back another.
 #[derive(Default)]
-pub struct Undo(Vec<Done>);
+pub struct Undo {
+    all: Vec<(u64, Done)>,
+    next: u64,
+}
 
 impl Undo {
-    pub fn push(&mut self, done: Done) {
+    pub fn push(&mut self, done: Done) -> Option<u64> {
         if done.is_empty() {
-            return;
+            return None;
         }
-        self.0.push(done);
-        if self.0.len() > 50 {
-            self.0.remove(0);
+        self.next += 1;
+        self.all.push((self.next, done));
+        if self.all.len() > 50 {
+            self.all.remove(0);
         }
+        Some(self.next)
     }
     pub fn pop(&mut self) -> Option<Done> {
-        self.0.pop()
+        self.all.pop().map(|d| d.1)
+    }
+    pub fn take(&mut self, number: u64) -> Option<Done> {
+        let at = self.all.iter().position(|d| d.0 == number)?;
+        Some(self.all.remove(at).1)
     }
     pub fn last(&self) -> Option<&Done> {
-        self.0.last()
+        self.all.last().map(|d| &d.1)
     }
 }
 
@@ -88,5 +98,14 @@ mod tests {
         assert_eq!(u.last().unwrap().word(), "delete");
         assert_eq!(u.pop().unwrap().back(), Back::Move(vec![(p("/bin/$R1"), p("/a/x"))]));
         assert_eq!(Done::Copied(vec![p("/b")]).back(), Back::Recycle(vec![p("/b")]));
+    }
+    #[test]
+    fn a_button_undoes_its_own() {
+        let mut u = Undo::default();
+        let first = u.push(Done::Created("/a".into())).unwrap();
+        u.push(Done::Created("/b".into()));
+        assert_eq!(u.take(first), Some(Done::Created("/a".into())));
+        assert_eq!(u.take(first), None, "only once");
+        assert_eq!(u.pop(), Some(Done::Created("/b".into())));
     }
 }

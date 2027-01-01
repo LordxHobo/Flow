@@ -1,4 +1,6 @@
 use super::{Job, Outcome, Picked, Shared};
+use crate::aim;
+use flow_core::names;
 use flow_core::undo::Done;
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -15,6 +17,7 @@ use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::*;
+use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
@@ -175,15 +178,31 @@ fn settle(out: &mut Outcome, pairs: Vec<(PathBuf, PathBuf)>) {
     };
     let new =
         |v: &[(PathBuf, PathBuf)]| -> Vec<(PathBuf, PathBuf)> { v.iter().filter(|(_, is)| !taken.contains(&key(is))).cloned().collect() };
+    // What was stopped in the middle is not reported at all, but a part of it is there.
+    let stopped = out.error.is_some();
+    let begun = |from: &[PathBuf], to: &Path, all: &[(PathBuf, PathBuf)]| -> Vec<(PathBuf, PathBuf)> {
+        let known: HashSet<String> = all.iter().map(|(was, _)| key(was)).collect();
+        from.iter()
+            .filter(|f| stopped && !known.contains(&key(f)))
+            .filter_map(|f| Some((f.clone(), to.join(f.file_name()?))))
+            .filter(|(_, is)| !taken.contains(&key(is)) && is.symlink_metadata().is_ok())
+            .collect()
+    };
     match job {
-        Job::Copy { from, .. } => {
+        Job::Copy { from, to } => {
             let all = asked(&from);
-            out.done = Some(Done::Copied(new(&all).into_iter().map(|p| p.1).collect()));
+            let mut done = new(&all);
+            done.extend(begun(&from, &to, &all));
+            out.part = done.len() - new(&all).len();
+            out.done = Some(Done::Copied(done.into_iter().map(|p| p.1).collect()));
             out.made = all.into_iter().map(|p| p.1).collect();
         }
-        Job::Move { from, .. } => {
+        Job::Move { from, to } => {
             let all = asked(&from);
-            out.done = Some(Done::Moved(new(&all)));
+            let mut done = new(&all);
+            done.extend(begun(&from, &to, &all));
+            out.part = done.len() - new(&all).len();
+            out.done = Some(Done::Moved(done));
             out.made = all.into_iter().map(|p| p.1).collect();
         }
         Job::Recycle(from) => out.done = Some(Done::Recycled(asked(&from))),
@@ -574,5 +593,73 @@ pub fn drag_out(paths: &[PathBuf]) {
     let Ok(data) = Ids::new(paths).and_then(|ids| ids.ask::<IDataObject>(HWND::default())) else { return };
     unsafe {
         let _ = SHDoDragDrop(None, &data, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
+    }
+}
+
+// ---- being dropped on ----
+
+const KEY_SHIFT: u32 = 4;
+const KEY_CTRL: u32 = 8;
+
+/// Stands before the drop target of the toolkit, which calls everything a copy, and says what will
+/// really be done.
+#[implement(IDropTarget)]
+struct Honest {
+    inner: IDropTarget,
+}
+impl Honest {
+    fn hear(&self, keys: u32, effect: *const DROPEFFECT) {
+        let allowed = if effect.is_null() { DROPEFFECT_COPY } else { unsafe { *effect } };
+        aim::set_outside(keys & KEY_CTRL != 0, keys & KEY_SHIFT != 0, allowed.0 & DROPEFFECT_MOVE.0 != 0);
+    }
+    fn say(&self, allowed: DROPEFFECT, effect: *mut DROPEFFECT) {
+        if effect.is_null() {
+            return;
+        }
+        let want = match aim::outside() {
+            (names::Drop::Copy, _) => DROPEFFECT_COPY,
+            (names::Drop::Move, _) => DROPEFFECT_MOVE,
+            (_, true) if allowed.0 & DROPEFFECT_LINK.0 != 0 => DROPEFFECT_LINK,
+            (_, true) => DROPEFFECT_COPY,
+            _ => DROPEFFECT_NONE,
+        };
+        unsafe { *effect = want };
+    }
+}
+#[allow(non_snake_case)]
+impl IDropTarget_Impl for Honest_Impl {
+    fn DragEnter(&self, data: Ref<IDataObject>, keys: MODIFIERKEYS_FLAGS, at: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        aim::nowhere();
+        self.hear(keys.0, effect);
+        unsafe { self.inner.DragEnter(data.as_ref(), keys, *at, effect) }
+    }
+    fn DragOver(&self, keys: MODIFIERKEYS_FLAGS, at: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        self.hear(keys.0, effect);
+        let allowed = if effect.is_null() { DROPEFFECT_NONE } else { unsafe { *effect } };
+        unsafe { self.inner.DragOver(keys, *at, effect)? };
+        self.say(allowed, effect);
+        Ok(())
+    }
+    fn DragLeave(&self) -> Result<()> {
+        unsafe { self.inner.DragLeave() }
+    }
+    fn Drop(&self, data: Ref<IDataObject>, keys: MODIFIERKEYS_FLAGS, at: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        self.hear(keys.0, effect);
+        // Answers "copy" in the end, also when Flow moves: the other side must not delete anything.
+        unsafe { self.inner.Drop(data.as_ref(), keys, *at, effect) }
+    }
+}
+
+/// Call once, on the window's thread.
+pub fn take_drops(window: isize) {
+    let window = HWND(window as *mut c_void);
+    unsafe {
+        // OLE keeps the target of a window here. Without it, all that is lost is the right word.
+        let raw = GetPropW(window, w!("OleDropTargetInterface")).0;
+        let Some(inner) = IDropTarget::from_raw_borrowed(&raw).cloned() else { return };
+        let ours: IDropTarget = Honest { inner: inner.clone() }.into();
+        if RevokeDragDrop(window).is_ok() && RegisterDragDrop(window, &ours).is_err() {
+            let _ = RegisterDragDrop(window, &inner);
+        }
     }
 }

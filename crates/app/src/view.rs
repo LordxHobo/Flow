@@ -1,7 +1,9 @@
 //! How Flow looks. The measures are those of the approved mockup.
+use crate::aim;
 use crate::app::{Content, Flow, Panel};
 use crate::theme::{self as t, c};
 use crate::work::{About, Act};
+use flow_core::band::Grid;
 use flow_core::format;
 use flow_core::history::{crumbs, title};
 use flow_core::kind::{Kind, type_label};
@@ -34,24 +36,39 @@ struct DragFiles(Option<PathBuf>, SharedString);
 
 /// Lets files be dropped here, from Flow or from anywhere else, to go into a folder.
 fn takes_files(d: Stateful<Div>, to: PathBuf, cx: &mut Context<Flow>) -> Stateful<Div> {
-    let (own, this, other) = (to.clone(), to.clone(), to);
-    d.drag_over::<DragFiles>(move |s, d, _, _| if d.0.as_ref() == Some(&own) { s } else { s.bg(c(0x3a2326)) })
-        .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(c(0x3a2326)))
-        .on_drop(cx.listener(move |f, _: &DragFiles, window, cx| {
-            cx.stop_propagation();
-            let from = std::mem::take(&mut f.work.dragged);
-            f.drop_on(from, this.clone(), window.modifiers(), cx);
-        }))
-        .on_drop(cx.listener(move |f, d: &ExternalPaths, window, cx| {
-            cx.stop_propagation();
-            f.drop_on(d.paths().to_vec(), other.clone(), window.modifiers(), cx);
-        }))
+    let flow = cx.entity().downgrade();
+    let (own, over, this, other) = (to.clone(), to.clone(), to.clone(), to);
+    d.drag_over::<DragFiles>(move |s, d, _, cx| {
+        if d.0.as_ref() == Some(&own) {
+            return s;
+        }
+        aim_into(&flow, &own, cx);
+        s.bg(c(0x3a2326))
+    })
+    .drag_over::<ExternalPaths>(move |s, d, _, _| {
+        aim::into(d.paths(), &over);
+        s.bg(c(0x3a2326))
+    })
+    .on_drop(cx.listener(move |f, _: &DragFiles, window, cx| {
+        cx.stop_propagation();
+        let from = std::mem::take(&mut f.work.dragged);
+        f.drop_on(from, this.clone(), false, window, cx);
+    }))
+    .on_drop(cx.listener(move |f, d: &ExternalPaths, window, cx| {
+        cx.stop_propagation();
+        f.drop_on(d.paths().to_vec(), other.clone(), true, window, cx);
+    }))
+}
+fn aim_into(flow: &WeakEntity<Flow>, to: &Path, cx: &App) {
+    if let Some(flow) = flow.upgrade() {
+        aim::into(&flow.read(cx).work.dragged, to);
+    }
 }
 
 /// What hangs on the pointer while dragging.
 struct Ghost(SharedString, Point<Pixels>);
 impl Render for Ghost {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().pl(self.1.x + px(12.)).pt(self.1.y + px(8.)).child(
             div()
                 .px(px(14.))
@@ -63,7 +80,8 @@ impl Render for Ghost {
                 .text_size(px(13.))
                 .font_family("Inter")
                 .text_color(c(t::TEXT))
-                .child(self.0.clone()),
+                .child(self.0.clone())
+                .children(aim::words(window.modifiers()).map(|w| div().text_size(px(12.)).text_color(c(t::GREY)).child(w))),
         )
     }
 }
@@ -275,12 +293,17 @@ impl Render for Flow {
             self.strip_for = strip;
             self.strip.scroll_to_item(self.active);
             // The row scrolls one frame after it is asked to.
-            cx.on_next_frame(window, |_, _, cx| cx.notify());
+            cx.on_next_frame(window, |_, window, _| window.refresh());
         }
         if let Some(name) = self.rename_next.take() {
             self.begin_rename(name, window, cx);
         }
         self.check_cut();
+        // The places under the pointer say so again while they are drawn.
+        aim::nowhere();
+        if cx.has_active_drag() {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
         let name = name_of(self.tab().history.at(), &self.home);
         if window.window_title() != name {
             window.set_window_title(&name);
@@ -293,21 +316,17 @@ impl Render for Flow {
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|f, _, _, cx| f.back(cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|f, _, _, cx| f.forward(cx)))
-            .on_mouse_move(cx.listener(Self::drag_bar))
+            .on_modifiers_changed(cx.listener(|_, _: &ModifiersChangedEvent, window, cx| {
+                if cx.has_active_drag() {
+                    window.refresh();
+                }
+            }))
             .on_drag_move::<DragFiles>(cx.listener(|f, e: &DragMoveEvent<DragFiles>, window, cx| {
                 // Out of the window: from here on it is a matter between programs.
                 if !Bounds::new(Point::default(), window.viewport_size()).contains(&e.event.position) {
                     f.dragged_away(window, cx);
                 }
             }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|f, _, _, cx| {
-                    if f.bar.take().is_some() {
-                        cx.notify();
-                    }
-                }),
-            )
             .relative()
             .size_full()
             .p(px(EDGE))
@@ -332,6 +351,8 @@ impl Render for Flow {
             )
             .child(self.bottom(cx))
             .when(self.settings_open, |d| d.child(self.settings_card(cx)))
+            .children(self.band_box())
+            .child(follow(cx.entity()))
             .children(self.hints_card(wide, cx))
             .children(self.menu_card(cx))
             .children(self.confirm_card(cx))
@@ -493,7 +514,20 @@ impl Flow {
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .drag_over::<DragFiles>(|s, d, _, _| if d.0.is_some() { s.border_color(c(t::RED)) } else { s })
+                .drag_over::<DragFiles>(|s, d, _, _| {
+                    if d.0.is_none() {
+                        return s;
+                    }
+                    aim::pin();
+                    s.border_color(c(t::RED))
+                })
+                .drag_over::<ExternalPaths>(|s, d, _, _| {
+                    if !d.paths().iter().any(|p| p.is_dir()) {
+                        return s;
+                    }
+                    aim::pin();
+                    s.border_color(c(t::RED))
+                })
                 .on_drop(cx.listener(|f, d: &DragFiles, _, cx| {
                     if let Some(folder) = &d.0 {
                         f.pin(folder.clone(), None, cx);
@@ -597,9 +631,13 @@ impl Flow {
                                         .right(px(8.))
                                         .top(px(-7.))
                                         .h(px(12.))
-                                        .drag_over::<DragFiles>(
-                                            |s, d, _, _| if d.0.is_some() { s.border_b_2().border_color(c(t::RED)) } else { s },
-                                        )
+                                        .drag_over::<DragFiles>(|s, d, _, _| {
+                                            if d.0.is_none() {
+                                                return s;
+                                            }
+                                            aim::pin();
+                                            s.border_b_2().border_color(c(t::RED))
+                                        })
                                         .on_drop(cx.listener(move |f, d: &DragFiles, _, cx| {
                                             cx.stop_propagation();
                                             if let Some(folder) = &d.0 {
@@ -729,9 +767,13 @@ impl Flow {
             .pb(px(8.))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|f, _, window, cx| {
+                cx.listener(|f, e: &MouseDownEvent, window, cx| {
                     window.focus(&f.focus, cx);
-                    f.deselect(cx)
+                    let base = if e.modifiers.control || e.modifiers.shift { f.tab().sel.names() } else { Vec::new() };
+                    if base.is_empty() {
+                        f.deselect(cx);
+                    }
+                    f.begin_band(e, base);
                 }),
             )
             .on_mouse_down(
@@ -742,15 +784,28 @@ impl Flow {
                     f.show_menu(About::Space, e.position, cx);
                 }),
             )
+            .drag_over::<DragFiles>({
+                let (flow, here) = (cx.entity().downgrade(), tab.shown.clone());
+                move |s, _, _, cx| {
+                    aim_into(&flow, &here, cx);
+                    s
+                }
+            })
             .on_drop(cx.listener(|f, _: &DragFiles, window, cx| {
                 // Only with Ctrl, to make copies beside the originals.
                 let (from, to) = (std::mem::take(&mut f.work.dragged), f.tab().shown.clone());
-                f.drop_on(from, to, window.modifiers(), cx);
+                f.drop_on(from, to, false, window, cx);
             }))
-            .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(c(t::RED)))
+            .drag_over::<ExternalPaths>({
+                let here = tab.shown.clone();
+                move |s, d, _, _| {
+                    aim::into(d.paths(), &here);
+                    s.border_color(c(t::RED))
+                }
+            })
             .on_drop(cx.listener(|f, d: &ExternalPaths, window, cx| {
                 let to = f.tab().shown.clone();
-                f.drop_on(d.paths().to_vec(), to, window.modifiers(), cx);
+                f.drop_on(d.paths().to_vec(), to, true, window, cx);
             }))
             .child(
                 div()
@@ -916,7 +971,12 @@ impl Flow {
                 MouseButton::Left,
                 cx.listener(move |f, event: &MouseDownEvent, window, cx| {
                     window.focus(&f.focus, cx);
+                    let base = if event.modifiers.control || event.modifiers.shift { f.tab().sel.names() } else { Vec::new() };
                     f.press(ix, event, cx);
+                    // Its icon and name drag the file. The rest of it is as good as empty space.
+                    if !std::mem::take(&mut f.grip) {
+                        f.begin_band(event, base);
+                    }
                     cx.stop_propagation();
                 }),
             )
@@ -933,31 +993,37 @@ impl Flow {
                 1 if !event.modifiers().modified() => f.release(ix, cx),
                 _ => {}
             }))
-            .on_drag(
-                {
-                    let many = self.tab().sel.len();
-                    let all = on && many > 1;
-                    let label = if all { format::count(many, "item", "items") } else { entry.name.clone() };
-                    DragFiles((is_dir && !all).then(|| path.clone()), label.into())
-                },
-                {
-                    let flow = cx.entity().downgrade();
-                    move |d, at, _, cx| {
-                        flow.update(cx, |f, cx| {
-                            f.drag(ix);
-                            cx.notify();
-                        })
-                        .ok();
-                        cx.new(|_| Ghost(d.1.clone(), at))
-                    }
-                },
-            )
             .when(is_dir, |d| {
                 let tab = path.clone();
                 let d = if cx.has_active_drag() { d.occlude() } else { d };
                 takes_files(d, path, cx)
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |f, _, _, cx| f.open_tab(tab.clone(), false, cx)))
             })
+    }
+
+    /// The part of an entry that drags the file.
+    fn grip(&self, part: &'static str, ix: usize, entry: &Entry, cx: &mut Context<Self>) -> Stateful<Div> {
+        let on = self.tab().sel.has(&entry.name);
+        let path = self.tab().shown.join(&entry.name);
+        div().id((part, ix)).on_mouse_down(MouseButton::Left, cx.listener(|f, _, _, _| f.grip = true)).on_drag(
+            {
+                let many = self.tab().sel.len();
+                let all = on && many > 1;
+                let label = if all { format::count(many, "item", "items") } else { entry.name.clone() };
+                DragFiles((entry.is_dir && !all).then(|| path.clone()), label.into())
+            },
+            {
+                let flow = cx.entity().downgrade();
+                move |d, at, _, cx| {
+                    flow.update(cx, |f, cx| {
+                        f.drag(ix);
+                        cx.notify();
+                    })
+                    .ok();
+                    cx.new(|_| Ghost(d.1.clone(), at))
+                }
+            },
+        )
     }
 
     /// The name, or the field to change it in.
@@ -992,8 +1058,20 @@ impl Flow {
                     .w_full()
                     .px(px(14.))
                     .rounded(px(14.))
-                    .child(div().w(px(28.)).flex_none().child(icon(name, 17., color)))
-                    .child(div().flex_1().min_w_0().pr(px(16.)).text_color(c(t::TEXT)).font_weight(FontWeight::MEDIUM).child(self.name(e)))
+                    .child(
+                        div().flex_1().h_full().min_w_0().flex().pr(px(16.)).child(
+                            self.grip("grip", ix, e, cx)
+                                .h_full()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .pr(px(10.))
+                                // The field for a new name needs more room than the old name took.
+                                .when(self.rename.as_ref().is_some_and(|r| r.name == e.name), |d| d.w_full())
+                                .child(div().w(px(28.)).flex_none().child(icon(name, 17., color)))
+                                .child(div().flex_1().min_w_0().text_color(c(t::TEXT)).font_weight(FontWeight::MEDIUM).child(self.name(e))),
+                        ),
+                    )
                     .text_color(c(t::GREY))
                     .when(dates, |d| {
                         d.child(
@@ -1040,7 +1118,7 @@ impl Flow {
                             .gap(px(10.))
                             .rounded(px(18.))
                             .child(
-                                div()
+                                self.grip("picture", ix, e, cx)
                                     .h(px(104.))
                                     .w_full()
                                     .flex_none()
@@ -1052,7 +1130,7 @@ impl Flow {
                                     .when(!e.is_dir, |d| d.bg(c(t::TILE)))
                                     .child(picture),
                             )
-                            .child(div().w_full().text_center().font_weight(FontWeight::MEDIUM).child(self.name(e))),
+                            .child(self.grip("grip", ix, e, cx).w_full().text_center().font_weight(FontWeight::MEDIUM).child(self.name(e))),
                     );
                 }
                 line.into_any_element()
@@ -1067,7 +1145,26 @@ impl Flow {
         let most = f32::from(state.base_handle.max_offset().y).abs();
         bar_high(high, most).map(|bar| (high, most, bar))
     }
-    fn drag_bar(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn band_box(&self) -> Option<impl IntoElement> {
+        let (area, bounds, offset) = self.band_area()?;
+        // On screen, and no further than the list goes.
+        let y = |y: f32| (bounds.top() + offset + px(y)).clamp(bounds.top(), bounds.bottom());
+        let x = |x: f32| (bounds.left() + px(x)).clamp(bounds.left(), bounds.right());
+        let (left, top) = (x(area.left), y(area.top));
+        Some(
+            div()
+                .absolute()
+                .left(left)
+                .top(top)
+                .w((x(area.right) - left).max(px(1.)))
+                .h((y(area.bottom) - top).max(px(1.)))
+                .rounded(px(6.))
+                .bg(rgba(0xef54611f))
+                .border_1()
+                .border_color(rgba(0xef5461b0)),
+        )
+    }
+    fn drag_bar(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         let Some((from, offset)) = self.bar else { return };
         // Let go outside the window.
         if e.pressed_button != Some(MouseButton::Left) {
@@ -1216,12 +1313,15 @@ impl Flow {
                     .child(small("stop", if stopping { "Stopping…" } else { "Cancel" }).on_click(move |_, _, _| shared.stop()))
             }))
             .children(self.toast.clone().map(|(what, undo)| {
+                let undo = undo.filter(|u| !u.1.is_empty());
                 part()
-                    .when(undo, |d| d.pr(px(6.)))
-                    .max_w(px(560.))
+                    .when(undo.is_some(), |d| d.pr(px(6.)))
+                    .max_w(px(600.))
                     .child(dot(true))
                     .child(div().min_w_0().truncate().child(what))
-                    .when(undo, |d| d.child(small("undo", "Undo").on_click(cx.listener(|f, _, window, cx| f.act(Act::Undo, window, cx)))))
+                    .children(
+                        undo.map(|(number, label)| small("undo", label).on_click(cx.listener(move |f, _, _, cx| f.undo(Some(number), cx)))),
+                    )
             }))
     }
 
@@ -1482,6 +1582,48 @@ impl Flow {
                             .child(format!("Flow {}{speed}", env!("CARGO_PKG_VERSION"))),
                     ),
             )
+    }
+}
+
+/// Hears the mouse wherever it is while something is being pulled, also outside the window.
+fn follow(flow: Entity<Flow>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            let up = flow.clone();
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    flow.update(cx, |f, cx| {
+                        f.drag_bar(e, cx);
+                        f.move_band(e, cx);
+                    });
+                }
+            });
+            window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
+                    up.update(cx, |f, cx| {
+                        f.grip = false;
+                        f.end_band(cx);
+                        if f.bar.take().is_some() {
+                            cx.notify();
+                        }
+                    });
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
+/// Where the entries are, for a list this wide.
+pub fn measures(view: View, columns: usize, wide: f32) -> Grid {
+    match view {
+        View::List => Grid { columns: 1, left: 8., wide: wide - 16., high: ROW, gap_x: 0., gap_y: 0. },
+        View::Grid => {
+            let n = columns.max(1) as f32;
+            Grid { columns, left: 14., wide: (wide - 28. - 8. * (n - 1.)) / n, high: CELL_HIGH - 8., gap_x: 8., gap_y: 8. }
+        }
     }
 }
 

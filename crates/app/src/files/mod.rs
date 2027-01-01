@@ -73,6 +73,8 @@ pub struct Outcome {
     /// Where things are now, to select them.
     pub made: Vec<PathBuf>,
     pub error: Option<String>,
+    /// How many were only begun, because it was stopped: folders, as a rule.
+    pub part: usize,
 }
 
 /// `owner` is the window that questions belong to. `quiet` answers them all by itself, for tests.
@@ -80,7 +82,7 @@ pub fn run(job: Job, owner: isize, shared: Arc<Shared>, quiet: bool) -> Outcome 
     imp::run(job, owner, shared, quiet)
 }
 
-pub use imp::{clear_clipboard, clipboard_stamp, copied_files, copy_files, drag_out, open_with, properties, windows_menu};
+pub use imp::{clear_clipboard, clipboard_stamp, copied_files, copy_files, drag_out, open_with, properties, take_drops, windows_menu};
 
 /// What was picked in the Windows menu that Flow has to do itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -13,6 +13,13 @@ public static class M {
   public static void Up() { mouse_event(4, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(60); }
   public static void Click(int x, int y) { To(x, y); Down(); Up(); }
   public static void Right(int x, int y) { To(x, y); mouse_event(8, 0, 0, 0, UIntPtr.Zero); mouse_event(16, 0, 0, 0, UIntPtr.Zero); }
+  [DllImport("user32.dll")] static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
+  public static void Ctrl(bool down) { keybd_event(0x11, 0x1d, down ? 0u : 2u, UIntPtr.Zero); System.Threading.Thread.Sleep(300); }
+  public static void Hold(int x, int y, int a, int b) {
+    To(x, y); Down();
+    for (int i = 1; i <= 30; i++) { SetCursorPos(x + (a - x) * i / 30, y + (b - y) * i / 30); mouse_event(1, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(40); }
+    System.Threading.Thread.Sleep(600);
+  }
   public static void Drag(int x, int y, int a, int b) {
     To(x, y); Down();
     for (int i = 1; i <= 30; i++) { SetCursorPos(x + (a - x) * i / 30, y + (b - y) * i / 30); mouse_event(1, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(40); }
@@ -66,7 +73,17 @@ Check 'drag to Explorer' (Test-Path "$d\out\a.txt")
 Keys '{ESC}'
 if ($w) { [M]::SetForegroundWindow([IntPtr]$w.HWND) | Out-Null; $w.Document.SelectItem($w.Document.Folder.ParseName('e.txt'), 1 -bor 4 -bor 8 -bor 16); Start-Sleep 1
   Keys '^c'; [M]::Click(450, 560); Keys '^v' 2500; Check 'paste from Explorer' (Test-Path "$d\e.txt"); Shot '11-pasted' }
-[M]::Click(340, (Row 0)); Start-Sleep 1; Shot '12-end'
+# What Explorer says while it drags over Flow, and what Flow then does. The same drive, so: move.
+[M]::Hold(872, 206, 450, 540); Shot '12-from-explorer'
+[M]::Ctrl($true); [M]::To(452, 541); Start-Sleep 1; Shot '13-with-ctrl'; [M]::Ctrl($false); [M]::To(450, 540); Start-Sleep 1
+[M]::Up(); Start-Sleep 3; Shot '14-dropped'
+Check 'move from Explorer' ((Test-Path "$d\a.txt") -and -not (Test-Path "$d\out\a.txt"))
+# In Flow: a box over the files, and the label of its own drag.
+[M]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+[M]::Hold(560, 250, 500, 560); Shot '15-box'; [M]::Up(); Keys '^c'
+$n = [System.Windows.Forms.Clipboard]::GetFileDropList().Count; "selected by the box: $n"; Check 'box' ($n -eq 4)
+[M]::Click(450, 560); [M]::Hold(300, (Row 2), 300, (Row 0)); Shot '16-own-drag'; [M]::Ctrl($true); Shot '17-own-drag-ctrl'; [M]::Ctrl($false); [M]::To(450, 560); [M]::Up()
+Start-Sleep 1; Shot '18-end'
 $p.Refresh(); Check 'still running' (-not $p.HasExited); if ($p.HasExited) { "exit code $($p.ExitCode)" } else { "Memory: {0:N0} MB" -f ($p.WorkingSet64 / 1MB); Stop-Process $p }
 Get-ChildItem -Recurse $d | ForEach-Object FullName
 if ($script:bad) { throw "$script:bad checks went wrong" }

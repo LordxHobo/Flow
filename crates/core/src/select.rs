@@ -55,6 +55,9 @@ impl Selection {
     pub fn all(&mut self, entries: &[Entry]) {
         self.names = entries.iter().map(|e| e.name.clone()).collect();
     }
+    pub fn names(&self) -> Vec<String> {
+        self.names.iter().cloned().collect()
+    }
     pub fn set(&mut self, names: Vec<String>) {
         self.cursor = names.first().cloned();
         self.anchor = self.cursor.clone();

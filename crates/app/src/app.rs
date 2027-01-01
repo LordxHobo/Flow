@@ -3,6 +3,7 @@ use crate::media::{self, Key, Thumbs};
 use crate::platform::{self, Drive};
 use crate::watch::Watcher;
 use crate::work::{Act, Confirm, Menu, PathBar, Rename, Work};
+use flow_core::band::{self, Area};
 use flow_core::cache::Cache;
 use flow_core::history::{self, History};
 use flow_core::kind::{self, Preview};
@@ -68,6 +69,18 @@ impl Tab {
     }
 }
 
+pub struct Band {
+    /// In the list, wherever that has scrolled to.
+    from: (f32, f32),
+    start: Point<Pixels>,
+    at: Point<Pixels>,
+    /// What was selected already, with Ctrl.
+    base: Vec<String>,
+    pub drawn: bool,
+    touched: Vec<usize>,
+    roll: Option<Task<()>>,
+}
+
 pub enum Content {
     Loading,
     Image(Arc<RenderImage>),
@@ -99,8 +112,8 @@ pub struct Flow {
     pub panel: Option<Panel>,
     panel_task: Option<Task<()>>,
     pub settings_open: bool,
-    /// And whether it can be undone from there.
-    pub toast: Option<(SharedString, bool)>,
+    /// And a button that undoes what it is about.
+    pub toast: Option<(SharedString, Option<(u64, &'static str)>)>,
     toast_task: Option<Task<()>>,
     save_task: Option<Task<()>>,
     typed: String,
@@ -115,6 +128,12 @@ pub struct Flow {
     pub strip_for: (usize, usize, Pixels),
     /// Dragging the scroll bar: where the pointer and the list were when it began.
     pub bar: Option<(Pixels, Pixels)>,
+    /// A box that is being drawn to select what it touches.
+    pub band: Option<Band>,
+    /// The mouse went down on an icon or a name, which drags the file instead.
+    pub grip: bool,
+    /// One was drawn since the mouse last went down, so what follows is no click.
+    banded: bool,
     pub took: Option<Duration>,
     /// The window itself, for Windows.
     pub window: isize,
@@ -222,6 +241,9 @@ impl Flow {
             strip: ScrollHandle::new(),
             strip_for: Default::default(),
             bar: None,
+            band: None,
+            grip: false,
+            banded: false,
             took: None,
             window: native(window),
             work: Work::default(),
@@ -236,6 +258,7 @@ impl Flow {
         };
         flow.load(flow.active, cx).detach();
         flow.watch();
+        crate::files::take_drops(flow.window);
         flow
     }
 
@@ -379,6 +402,7 @@ impl Flow {
     }
 
     pub fn moved(&mut self, find: Option<String>, cx: &mut Context<Self>) {
+        self.band = None;
         let tab = self.tab_mut();
         tab.sel.clear();
         tab.find = find.into_iter().collect();
@@ -437,6 +461,7 @@ impl Flow {
             return;
         }
         self.active = ix;
+        self.band = None;
         self.clicked = None;
         self.typed.clear();
         // Only the tab in front is watched, so another may be out of date.
@@ -540,6 +565,7 @@ impl Flow {
         let tab = &mut self.tabs[self.active];
         let entries = tab.entries.clone();
         let Some(entry) = entries.get(ix) else { return };
+        self.banded = false;
         if event.click_count > 1 {
             return;
         }
@@ -558,6 +584,9 @@ impl Flow {
         cx.notify();
     }
     pub fn release(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.banded {
+            return;
+        }
         let tab = &mut self.tabs[self.active];
         if let Some(entry) = tab.entries.get(ix)
             && tab.sel.len() > 1
@@ -598,12 +627,12 @@ impl Flow {
         .detach();
     }
     pub fn say(&mut self, what: SharedString, cx: &mut Context<Self>) {
-        self.say_with(what, false, cx);
+        self.say_with(what, None, 4, cx);
     }
-    pub fn say_with(&mut self, what: SharedString, undo: bool, cx: &mut Context<Self>) {
+    pub fn say_with(&mut self, what: SharedString, undo: Option<(u64, &'static str)>, seconds: u64, cx: &mut Context<Self>) {
         self.toast = Some((what, undo));
         self.toast_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(if undo { 7 } else { 4 })).await;
+            cx.background_executor().timer(Duration::from_secs(seconds)).await;
             this.update(cx, |f, cx| {
                 f.toast = None;
                 cx.notify();
@@ -611,6 +640,110 @@ impl Flow {
             .ok();
         }));
         cx.notify();
+    }
+
+    // ---- drawing a box ----
+
+    /// The mouse went down where nothing is dragged. It becomes a box only when the mouse moves.
+    pub fn begin_band(&mut self, event: &MouseDownEvent, base: Vec<String>) {
+        self.banded = false;
+        let Some((bounds, offset)) = self.list_at() else { return };
+        if event.click_count > 1 || !bounds.contains(&event.position) {
+            return;
+        }
+        let from = event.position - bounds.origin - point(px(0.), offset);
+        self.band = Some(Band {
+            from: (from.x.into(), from.y.into()),
+            start: event.position,
+            at: event.position,
+            base,
+            drawn: false,
+            touched: Vec::new(),
+            roll: None,
+        });
+    }
+    /// Where the list is, and how far it has moved up.
+    fn list_at(&self) -> Option<(Bounds<Pixels>, Pixels)> {
+        if self.tab().entries.is_empty() {
+            return None;
+        }
+        let handle = self.tab().scroll.0.borrow().base_handle.clone();
+        Some((handle.bounds(), handle.offset().y))
+    }
+    pub fn move_band(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(band) = &mut self.band else { return };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.end_band(cx);
+            return;
+        }
+        band.at = event.position;
+        let far = band.at - band.start;
+        if !band.drawn && f32::from(far.x).abs().max(f32::from(far.y).abs()) < 5. {
+            return;
+        }
+        if !band.drawn {
+            band.drawn = true;
+            // Keeps the list moving while the mouse waits past its edge.
+            band.roll = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(16)).await;
+                    if !this.update(cx, |f, cx| f.roll(cx)).unwrap_or(false) {
+                        break;
+                    }
+                }
+            }));
+        }
+        self.touch(cx);
+    }
+    fn roll(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(band) = &self.band else { return false };
+        let Some((bounds, offset)) = self.list_at() else { return true };
+        let y = band.at.y;
+        let past = if y < bounds.top() {
+            y - bounds.top()
+        } else if y > bounds.bottom() {
+            y - bounds.bottom()
+        } else {
+            return true;
+        };
+        let handle = self.tab().scroll.0.borrow().base_handle.clone();
+        let most = f32::from(handle.max_offset().y).abs();
+        // The further out, the faster.
+        let to = (f32::from(offset) - f32::from(past).clamp(-120., 120.) * 0.35).clamp(-most, 0.);
+        if to != f32::from(offset) {
+            handle.set_offset(point(px(0.), px(to)));
+            self.touch(cx);
+        }
+        true
+    }
+    /// The corners of the box within the list.
+    pub fn band_area(&self) -> Option<(Area, Bounds<Pixels>, Pixels)> {
+        let band = self.band.as_ref().filter(|b| b.drawn)?;
+        let (bounds, offset) = self.list_at()?;
+        let at = band.at - bounds.origin - point(px(0.), offset);
+        Some((Area::between(band.from, (at.x.into(), at.y.into())), bounds, offset))
+    }
+    fn touch(&mut self, cx: &mut Context<Self>) {
+        let Some((area, bounds, _)) = self.band_area() else { return };
+        let grid = crate::view::measures(self.settings.view, self.columns, bounds.size.width.into());
+        let touched = band::touched(area, grid, self.tab().entries.len());
+        cx.notify();
+        let Some(band) = self.band.as_mut().filter(|b| b.touched != touched) else { return };
+        let mut names = band.base.clone();
+        band.touched = touched;
+        let (tab, band) = (&mut self.tabs[self.active], self.band.as_ref().unwrap());
+        names.extend(band.touched.iter().map(|i| tab.entries[*i].name.clone()));
+        tab.sel.set(names);
+    }
+    pub fn end_band(&mut self, cx: &mut Context<Self>) {
+        let Some(band) = self.band.take() else { return };
+        if band.drawn {
+            self.banded = true;
+            self.clicked = None;
+            // The preview waited, because its panel moves everything.
+            self.selection_changed(true, cx);
+            cx.notify();
+        }
     }
 
     pub fn reveal(&mut self) {
@@ -665,6 +798,9 @@ impl Flow {
         Some(((tab.shown.join(&entry.name), entry.modified), entry.clone()))
     }
     pub fn selection_changed(&mut self, mouse: bool, cx: &mut Context<Self>) {
+        if self.band.as_ref().is_some_and(|b| b.drawn) {
+            return;
+        }
         let wanted = self.wanted();
         if self.panel.as_ref().map(|p| &p.key) == wanted.as_ref().map(|w| &w.0) {
             self.panel_task = None;

@@ -145,6 +145,25 @@ pub fn swallows_itself(from: &[PathBuf], to: &Path) -> bool {
     from.iter().any(|f| to.starts_with(f))
 }
 
+/// What dropping something would do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Drop {
+    Copy,
+    Move,
+    Nothing,
+}
+
+/// Ctrl always copies and Shift always moves. Some programs give out files only to be copied.
+pub fn drop_kind(from: &[PathBuf], to: &Path, ctrl: bool, shift: bool, may_move: bool) -> Drop {
+    if from.is_empty() || swallows_itself(from, to) {
+        return Drop::Nothing;
+    }
+    if ctrl || !may_move || (!shift && !from.iter().all(|f| same_drive(f, to))) {
+        return Drop::Copy;
+    }
+    if from.iter().all(|f| f.parent() == Some(to)) { Drop::Nothing } else { Drop::Move }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,6 +221,24 @@ mod tests {
         assert_eq!(go("file:///C:/My%20Files/a.txt"), PathBuf::from("C:\\My Files\\a.txt"));
         assert_eq!(go("\\\\server\\share\\x"), PathBuf::from("\\\\server\\share\\x"));
         assert!(!same_drive("C:\\a".as_ref(), "D:\\a".as_ref()) && same_drive("c:\\a".as_ref(), "C:\\b".as_ref()));
+    }
+    #[test]
+    fn what_a_drop_does() {
+        let (f, to) = ([PathBuf::from("/a/x.png")], Path::new("/b"));
+        assert_eq!(drop_kind(&f, to, false, false, true), Drop::Move);
+        assert_eq!(drop_kind(&f, to, true, false, true), Drop::Copy);
+        assert_eq!(drop_kind(&f, to, false, false, false), Drop::Copy, "only given out to be copied");
+        assert_eq!(drop_kind(&f, "/a".as_ref(), false, false, true), Drop::Nothing, "is there already");
+        assert_eq!(drop_kind(&f, "/a".as_ref(), true, false, true), Drop::Copy);
+        assert_eq!(drop_kind(&["/b".into()], "/b/c".as_ref(), false, false, true), Drop::Nothing);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn another_drive_means_copy() {
+        let f = [PathBuf::from("D:\\x.png")];
+        assert_eq!(drop_kind(&f, "C:\\b".as_ref(), false, false, true), Drop::Copy);
+        assert_eq!(drop_kind(&f, "C:\\b".as_ref(), false, true, true), Drop::Move);
+        assert_eq!(drop_kind(&f, "d:\\b".as_ref(), false, false, true), Drop::Move);
     }
     #[test]
     fn folders_do_not_eat_themselves() {
