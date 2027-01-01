@@ -18,6 +18,22 @@ pub enum Kind {
 pub enum Preview {
     Image,
     Text,
+    Pdf,
+    Video,
+    Audio,
+}
+
+/// Where the small picture of a file in the grid comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Thumb {
+    /// Made from the picture itself.
+    Picture,
+    /// Its first page.
+    Pdf,
+    /// Windows, or a program installed there, may know how to make one.
+    Windows,
+    /// The icon the program brings along.
+    Icon,
 }
 
 /// The part after the last dot, in lower case. A leading dot does not count: `.gitignore` has none.
@@ -31,8 +47,8 @@ pub fn kind_of(name: &str) -> Kind {
         return if is_plain_text_name(name) { Kind::Text } else { Kind::Other };
     };
     match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "jfif" | "gif" | "webp" | "bmp" | "svg" | "ico" | "tif" | "tiff" | "avif" | "heic" | "psd" | "raw"
-        | "dng" | "cr2" | "nef" | "arw" | "tga" | "dds" | "vtf" => Kind::Image,
+        "png" | "jpg" | "jpeg" | "jfif" | "gif" | "webp" | "bmp" | "svg" | "ico" | "tif" | "tiff" | "avif" | "heic" | "heif" | "jxl"
+        | "psd" | "psb" | "raw" | "dng" | "cr2" | "cr3" | "nef" | "arw" | "tga" | "dds" | "vtf" => Kind::Image,
         "mp4" | "mkv" | "mov" | "avi" | "webm" | "wmv" | "m4v" | "flv" | "mpg" | "mpeg" => Kind::Video,
         "mp3" | "flac" | "wav" | "ogg" | "opus" | "m4a" | "aac" | "wma" | "aiff" | "mid" => Kind::Audio,
         "zip" | "rar" | "7z" | "tar" | "gz" | "xz" | "bz2" | "zst" | "cab" | "iso" | "vpk" => Kind::Archive,
@@ -140,14 +156,25 @@ fn is_plain_text_name(name: &str) -> bool {
     )
 }
 
-/// Whether, and how, the preview panel can show this file.
+/// Whether, and how, the preview can show this file.
 pub fn preview_of(name: &str) -> Option<Preview> {
     match kind_of(name) {
-        Kind::Image => {
-            matches!(extension(name)?.as_str(), "png" | "jpg" | "jpeg" | "jfif" | "gif" | "webp" | "bmp" | "svg" | "ico" | "tif" | "tiff")
-                .then_some(Preview::Image)
-        }
+        Kind::Image if extension(name)? == "vtf" => None,
+        Kind::Image => Some(Preview::Image),
         Kind::Text => Some(Preview::Text),
+        Kind::Video => Some(Preview::Video),
+        Kind::Audio => Some(Preview::Audio),
+        Kind::Document if extension(name)? == "pdf" => Some(Preview::Pdf),
+        _ => None,
+    }
+}
+
+pub fn thumb_of(name: &str) -> Option<Thumb> {
+    match kind_of(name) {
+        Kind::Image => (!matches!(extension(name)?.as_str(), "svg" | "vtf")).then_some(Thumb::Picture),
+        Kind::Document if extension(name)? == "pdf" => Some(Thumb::Pdf),
+        Kind::Document | Kind::Video | Kind::Audio => Some(Thumb::Windows),
+        Kind::App => Some(Thumb::Icon),
         _ => None,
     }
 }
@@ -207,9 +234,14 @@ mod tests {
     fn only_what_can_be_shown_has_a_preview() {
         assert_eq!(preview_of("a.jpg"), Some(Preview::Image));
         assert_eq!(preview_of("a.rs"), Some(Preview::Text));
-        assert_eq!(preview_of("a.psd"), None);
+        assert_eq!(preview_of("a.PDF"), Some(Preview::Pdf));
+        assert_eq!(preview_of("a.mkv"), Some(Preview::Video));
+        assert_eq!(preview_of("a.flac"), Some(Preview::Audio));
         assert_eq!(preview_of("a.zip"), None);
-        assert_eq!(preview_of("a.mp4"), None);
+        assert_eq!(preview_of("a.docx"), None);
+        assert_eq!(thumb_of("a.docx"), Some(Thumb::Windows));
+        assert_eq!(thumb_of("a.exe"), Some(Thumb::Icon));
+        assert_eq!(thumb_of("a.svg"), None);
     }
     #[test]
     fn labels_read_well() {

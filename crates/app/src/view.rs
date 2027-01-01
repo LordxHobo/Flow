@@ -1,12 +1,12 @@
 //! How Flow looks. The measures are those of the approved mockup.
 use crate::aim;
-use crate::app::{Content, Flow, Panel};
+use crate::app::Flow;
 use crate::theme::{self as t, c};
 use crate::work::{About, Act};
 use flow_core::band::Grid;
 use flow_core::format;
 use flow_core::history::{crumbs, title};
-use flow_core::kind::{Kind, type_label};
+use flow_core::kind::{Kind, Thumb, type_label};
 use flow_core::listing::{Entry, SortBy};
 use flow_core::settings::View;
 use gpui::prelude::FluentBuilder as _;
@@ -14,10 +14,10 @@ use gpui::*;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-const GAP: f32 = 10.;
-const EDGE: f32 = 12.;
+pub const GAP: f32 = 10.;
+pub const EDGE: f32 = 12.;
 const SIDEBAR: f32 = 224.;
-const PANEL: f32 = 316.;
+pub const PANEL: f32 = 316.;
 const ROW: f32 = 38.;
 const CELL: f32 = 172.;
 const CELL_HIGH: f32 = 162.;
@@ -104,7 +104,7 @@ impl Render for Tip {
         )
     }
 }
-fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     let text = text.into();
     move |_, cx| cx.new(|_| Tip(text.clone())).into()
 }
@@ -118,10 +118,10 @@ fn menu_for(path: &Path, cx: &mut Context<Flow>) -> impl Fn(&MouseDownEvent, &mu
     })
 }
 
-fn icon(name: &str, size: f32, color: u32) -> Svg {
+pub fn icon(name: &str, size: f32, color: u32) -> Svg {
     svg().path(format!("icons/{name}.svg")).size(px(size)).flex_none().text_color(c(color))
 }
-fn pill() -> Div {
+pub fn pill() -> Div {
     div().bg(c(t::PANEL)).border_1().border_color(c(t::EDGE)).rounded(px(22.))
 }
 /// The shadow of what lies on top.
@@ -129,7 +129,7 @@ fn under() -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), px(18.), rgba(0x000000b0).into()).blur_radius(px(50.))]
 }
 /// A button of words.
-fn small(id: &'static str, label: &'static str) -> Stateful<Div> {
+pub fn small(id: &'static str, label: &'static str) -> Stateful<Div> {
     words(id, label, t::HOVER)
 }
 fn words(id: &'static str, label: &'static str, over: u32) -> Stateful<Div> {
@@ -150,7 +150,7 @@ fn words(id: &'static str, label: &'static str, over: u32) -> Stateful<Div> {
 fn dot(on: bool) -> Div {
     div().size(px(6.)).rounded_full().flex_none().when(on, |d| d.bg(c(t::RED)))
 }
-fn button(id: impl Into<ElementId>, name: &str, label: &'static str, on: bool) -> Stateful<Div> {
+pub fn button(id: impl Into<ElementId>, name: &str, label: &'static str, on: bool) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
@@ -164,7 +164,7 @@ fn button(id: impl Into<ElementId>, name: &str, label: &'static str, on: bool) -
         .when(on, |d| d.hover(|s| s.bg(c(t::HOVER))))
         .child(icon(name, 16., if on { t::TEXT } else { t::FAINT }))
 }
-fn icon_of(entry: &Entry) -> (&'static str, u32) {
+pub fn icon_of(entry: &Entry) -> (&'static str, u32) {
     match entry.kind {
         Kind::Folder => ("folder", t::SOFT),
         Kind::Image => ("image", 0xb8b3b3),
@@ -274,7 +274,12 @@ impl Focusable for Flow {
 impl Render for Flow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = window.viewport_size();
-        let panel = self.panel.is_some() && size.width > px(ROOM_FOR_PANEL);
+        let roomy = size.width > px(ROOM_FOR_PANEL);
+        if roomy != self.roomy {
+            self.roomy = roomy;
+            self.selection_changed(false, cx);
+        }
+        let panel = self.beside();
         let mut wide = f32::from(size.width) - 2. * EDGE - SIDEBAR - GAP - 2.;
         if panel {
             wide -= PANEL + GAP;
@@ -347,9 +352,10 @@ impl Render for Flow {
                     .min_h_0()
                     .child(self.sidebar(cx))
                     .child(self.files(wide, cx))
-                    .when(panel, |d| d.children(self.panel.as_ref().map(|p| self.preview(p)))),
+                    .when(panel, |d| d.child(self.panel_beside(window, cx))),
             )
             .child(self.bottom(cx))
+            .when(self.large, |d| d.child(self.panel_large(window, cx)))
             .when(self.settings_open, |d| d.child(self.settings_card(cx)))
             .children(self.band_box())
             .child(follow(cx.entity()))
@@ -1103,7 +1109,20 @@ impl Flow {
                         continue;
                     };
                     let (name, color) = icon_of(e);
+                    let how = flow_core::kind::thumb_of(&e.name);
                     let picture = match self.thumb(&folder, e, cx) {
+                        Some(image) if how == Some(Thumb::Icon) => {
+                            img(image).size(px(56.)).object_fit(ObjectFit::Contain).into_any_element()
+                        }
+                        // Of a page, its top says the most.
+                        Some(image) if e.kind == Kind::Document => div()
+                            .relative()
+                            .size_full()
+                            .child(div().absolute().top(px(6.)).left(px(6.)).right(px(6.)).child({
+                                let size = image.size(0);
+                                div().w_full().aspect_ratio(size.width.0 as f32 / size.height.0.max(1) as f32).child(img(image).size_full())
+                            }))
+                            .into_any_element(),
                         Some(image) => img(image).size_full().rounded(px(12.)).object_fit(ObjectFit::Cover).into_any_element(),
                         None => icon(name, if e.is_dir { 72. } else { 42. }, color).into_any_element(),
                     };
@@ -1178,92 +1197,6 @@ impl Flow {
             handle.set_offset(point(px(0.), px((f32::from(offset) - by).clamp(-most, 0.))));
             cx.notify();
         }
-    }
-
-    // ---- the preview ----
-
-    fn preview(&self, panel: &Panel) -> impl IntoElement {
-        let e = &panel.entry;
-        let (name, color) = icon_of(e);
-        let frame = || div().w_full().rounded(px(14.)).bg(c(t::TILE)).overflow_hidden();
-        let picture = |source: ImageSource| {
-            // As high as the picture needs, within reason.
-            let high = panel.pixels.map_or(214., |(w, h)| (292. * h as f32 / w.max(1) as f32).clamp(120., 380.));
-            frame()
-                .h(px(high))
-                .flex_none()
-                .child(img(source).size_full().rounded(px(14.)).object_fit(ObjectFit::Contain))
-                .into_any_element()
-        };
-        let content = match &panel.content {
-            Content::Image(image) => picture(image.clone().into()),
-            Content::Svg(path) => picture(path.clone().into()),
-            Content::Text(text) => frame()
-                .id("text")
-                .flex_1()
-                .min_h(px(120.))
-                .overflow_y_scroll()
-                .p(px(14.))
-                .font_family(if cfg!(windows) { "Consolas" } else { "monospace" })
-                .text_size(px(12.))
-                .line_height(px(18.))
-                .text_color(c(t::SOFT))
-                .child(if text.is_empty() { "This file is empty".into() } else { text.clone() })
-                .into_any_element(),
-            Content::Loading => frame().h(px(214.)).flex_none().into_any_element(),
-            Content::Failed => frame()
-                .h(px(214.))
-                .flex_none()
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .items_center()
-                .justify_center()
-                .child(icon(name, 48., color))
-                .child(div().text_color(c(t::GREY)).child("This file can't be previewed"))
-                .into_any_element(),
-        };
-        let fact = |k: &'static str, v: String| {
-            div()
-                .flex()
-                .justify_between()
-                .gap(px(16.))
-                .child(div().text_color(c(t::GREY)).child(k))
-                .child(div().min_w_0().truncate().child(v))
-        };
-        pill()
-            .w(px(PANEL))
-            .flex_none()
-            .p(px(11.))
-            .flex()
-            .flex_col()
-            .gap(px(16.))
-            .overflow_hidden()
-            .child(content)
-            .child(
-                div()
-                    .px(px(6.))
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .child(
-                        div().text_size(px(16.)).line_height(px(21.)).font_weight(FontWeight::SEMIBOLD).line_clamp(3).child(e.name.clone()),
-                    )
-                    .child(div().text_color(c(t::GREY)).child(type_label(&e.name, false))),
-            )
-            .child(
-                div()
-                    .px(px(6.))
-                    .pb(px(6.))
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap(px(9.))
-                    .child(fact("Size", format::size(e.size)))
-                    .children(e.modified.map(|m| fact("Modified", format::date(m, format::today()))))
-                    .children(panel.pixels.map(|(w, h)| fact("Dimensions", format!("{w} × {h}")))),
-            )
     }
 
     // ---- the bottom ----
@@ -1554,7 +1487,7 @@ impl Flow {
                     .child(row(
                         "set-preview",
                         "Preview panel",
-                        "Opens when you select a picture or text file.",
+                        "Opens when you select something it can show. Space shows it large.",
                         self.settings.preview,
                         |s| s.preview = !s.preview,
                     ))
@@ -1596,6 +1529,7 @@ fn follow(flow: Entity<Flow>) -> impl IntoElement {
                     flow.update(cx, |f, cx| {
                         f.drag_bar(e, cx);
                         f.move_band(e, cx);
+                        f.move_pull(e, cx);
                     });
                 }
             });
@@ -1604,6 +1538,7 @@ fn follow(flow: Entity<Flow>) -> impl IntoElement {
                     up.update(cx, |f, cx| {
                         f.grip = false;
                         f.end_band(cx);
+                        f.end_pull(cx);
                         if f.bar.take().is_some() {
                             cx.notify();
                         }

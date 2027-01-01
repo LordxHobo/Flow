@@ -1,8 +1,10 @@
 //! Pictures and text for thumbnails and the preview. Everything here is slow and runs in the background.
+use crate::show::{self, Pixels};
+use flow_core::kind::{self, Thumb};
 use gpui::RenderImage;
 use image::{DynamicImage, Frame, ImageDecoder, ImageReader, Limits};
 use std::collections::HashMap;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -14,13 +16,32 @@ pub struct Picture {
     pub height: u32,
 }
 
+/// For the window. The colours are in the order that Windows draws them in.
+pub fn drawn(p: Pixels) -> Option<Picture> {
+    let (width, height) = (p.width, p.height);
+    let pixels = image::RgbaImage::from_raw(width, height, p.bytes)?;
+    Some(Picture { image: Arc::new(RenderImage::new(vec![Frame::new(pixels)])), width, height })
+}
+
 /// The picture, turned the way the camera was held and no larger than `max` on its longest side.
+/// What Flow cannot read itself, Windows may: photos of phones and cameras, for instance.
 pub fn picture(path: &Path, max: u32) -> Option<Picture> {
     let file = std::fs::File::open(path).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }
-    let mut reader = ImageReader::new(BufReader::new(file)).with_guessed_format().ok()?;
+    match read(BufReader::new(file), image::ImageFormat::from_path(path).ok()).or_else(|| layered(path)) {
+        Some(full) => shrunk(full, max),
+        // How large it really is, Windows does not say along with it.
+        None => show::thumb(path, max).and_then(drawn).map(|p| Picture { width: 0, height: 0, ..p }),
+    }
+}
+fn read(file: BufReader<std::fs::File>, named: Option<image::ImageFormat>) -> Option<DynamicImage> {
+    let mut reader = ImageReader::new(file).with_guessed_format().ok()?;
+    if reader.format().is_none() {
+        // A TGA has no mark of its own inside, so there the name has to do.
+        reader.set_format(named?);
+    }
     let mut limits = Limits::default();
     limits.max_alloc = Some(1 << 30);
     reader.limits(limits);
@@ -30,6 +51,9 @@ pub fn picture(path: &Path, max: u32) -> Option<Picture> {
     if let Some(turned) = turned {
         full.apply_orientation(turned);
     }
+    Some(full)
+}
+fn shrunk(full: DynamicImage, max: u32) -> Option<Picture> {
     let (width, height) = (full.width(), full.height());
     let small = if width.max(height) > max { full.thumbnail(max, max) } else { full };
     let mut pixels = small.into_rgba8();
@@ -38,6 +62,112 @@ pub fn picture(path: &Path, max: u32) -> Option<Picture> {
         p.0.swap(0, 2);
     }
     Some(Picture { image: Arc::new(RenderImage::new(vec![Frame::new(pixels)])), width, height })
+}
+
+/// A Photoshop file, as it looks with all its layers. Photoshop keeps that picture at the end.
+fn layered(path: &Path) -> Option<DynamicImage> {
+    let mut f = BufReader::new(std::fs::File::open(path).ok()?);
+    let mut head = [0u8; 26];
+    f.read_exact(&mut head).ok()?;
+    let short = |at: usize| u16::from_be_bytes([head[at], head[at + 1]]);
+    let long = |at: usize| u32::from_be_bytes(head[at..at + 4].try_into().unwrap());
+    let (version, channels, high, wide) = (short(4), short(12) as usize, long(14) as usize, long(18) as usize);
+    let (depth, mode) = (short(22), short(24));
+    let colours = match mode {
+        1 => 1,
+        3 => 3,
+        _ => return None,
+    };
+    let known = &head[..4] == b"8BPS" && (version == 1 || version == 2) && depth == 8 && channels >= colours;
+    if !known || wide == 0 || high == 0 || channels > 56 || wide.checked_mul(high)? > 1 << 28 {
+        return None;
+    }
+    let big = version == 2;
+    let size = |f: &mut BufReader<std::fs::File>, wide: bool| -> Option<u64> {
+        let mut b = [0u8; 8];
+        f.read_exact(&mut b[if wide { 0 } else { 4 }..]).ok()?;
+        Some(u64::from_be_bytes(b))
+    };
+    for _ in 0..2 {
+        let skip = size(&mut f, false)?;
+        f.seek(SeekFrom::Current(skip as i64)).ok()?;
+    }
+    let layers = size(&mut f, big)?;
+    let end = f.stream_position().ok()?.checked_add(layers)?;
+    let mut clear = false;
+    if layers > if big { 10 } else { 6 } && size(&mut f, big)? > 0 {
+        let mut n = [0u8; 2];
+        f.read_exact(&mut n).ok()?;
+        // That is how it says that the first channel after the colours is how solid everything is.
+        clear = i16::from_be_bytes(n) < 0 && channels > colours;
+    }
+    f.seek(SeekFrom::Start(end)).ok()?;
+    let mut how = [0u8; 2];
+    f.read_exact(&mut how).ok()?;
+    let wanted = colours + clear as usize;
+    let area = wide * high;
+    let mut planes = vec![0u8; area * wanted];
+    match how {
+        [0, 0] => f.read_exact(&mut planes).ok()?,
+        [0, 1] => {
+            let each = if big { 4 } else { 2 };
+            let mut counts = vec![0u8; high * channels * each];
+            f.read_exact(&mut counts).ok()?;
+            let mut packed = Vec::new();
+            for (row, count) in planes.chunks_exact_mut(wide).zip(counts.chunks_exact(each)) {
+                let count = count.iter().fold(0usize, |n, b| n << 8 | *b as usize);
+                if count > wide * 2 + 16 {
+                    return None;
+                }
+                packed.resize(count, 0);
+                f.read_exact(&mut packed).ok()?;
+                unpack(&packed, row);
+            }
+        }
+        _ => return None,
+    }
+    let plane = |n: usize| &planes[n * area..(n + 1) * area];
+    let (r, g, b) = if colours == 3 { (plane(0), plane(1), plane(2)) } else { (plane(0), plane(0), plane(0)) };
+    let solid = clear.then(|| plane(colours));
+    let mut out = Vec::with_capacity(area * 4);
+    for i in 0..area {
+        out.extend([r[i], g[i], b[i], solid.map_or(255, |s| s[i])]);
+    }
+    image::RgbaImage::from_raw(wide as u32, high as u32, out).map(DynamicImage::ImageRgba8)
+}
+/// Runs of the same byte, and runs of different ones.
+fn unpack(mut from: &[u8], to: &mut [u8]) {
+    let mut at = 0;
+    while let Some((&n, rest)) = from.split_first() {
+        from = rest;
+        let n = n as i8;
+        if n >= 0 {
+            let count = (n as usize + 1).min(from.len()).min(to.len() - at);
+            to[at..at + count].copy_from_slice(&from[..count]);
+            (from, at) = (&from[count..], at + count);
+        } else if n != -128 {
+            let Some((&b, rest)) = from.split_first() else { return };
+            let count = (1 - n as isize) as usize;
+            let end = (at + count).min(to.len());
+            to[at..end].fill(b);
+            (from, at) = (rest, end);
+        }
+    }
+}
+
+/// The small picture of any file, for the grid.
+pub fn small(path: &Path) -> Option<Picture> {
+    let how = kind::thumb_of(&path.file_name()?.to_string_lossy())?;
+    if how != Thumb::Icon && show::away(path) {
+        // Windows may have a small one without fetching the file.
+        return show::thumb(path, THUMB).and_then(drawn);
+    }
+    match how {
+        Thumb::Picture => picture(path, THUMB),
+        Thumb::Pdf => show::Pdf::open(path)?.page(0, 240).and_then(drawn),
+        Thumb::Windows => show::thumb(path, THUMB).and_then(drawn),
+        Thumb::Icon => show::icon(path, 96).and_then(drawn),
+    }
 }
 
 const TEXT_BYTES: u64 = 64 * 1024;
@@ -178,6 +308,30 @@ mod tests {
         std::fs::write(&file, b"not a picture").unwrap();
         assert!(picture(&file, 200).is_none());
         std::fs::remove_file(file).unwrap();
+    }
+    #[test]
+    fn photoshop() {
+        let file = std::env::temp_dir().join(format!("flow-{}.psd", std::process::id()));
+        // 3 wide, 2 high, red and half see-through; packed, with one layer that says so.
+        let mut b = b"8BPS\0\x01\0\0\0\0\0\0\0\x04\0\0\0\x02\0\0\0\x03\0\x08\0\x03".to_vec();
+        b.extend([0, 0, 0, 0, 0, 0, 0, 4, 9, 9, 9, 9]);
+        b.extend([0, 0, 0, 10, 0, 0, 0, 2, 0xff, 0xff, 0, 0, 0, 0]);
+        b.extend([0, 1]);
+        b.extend([0, 2].repeat(8));
+        for v in [200u8, 0, 0, 128] {
+            b.extend([0xfe, v, 0xfe, v]);
+        }
+        std::fs::write(&file, &b).unwrap();
+        let p = picture(&file, 200).unwrap();
+        assert_eq!((p.width, p.height), (3, 2));
+        assert_eq!(&p.image.as_bytes(0).unwrap()[20..], &[0, 0, 200, 128]);
+        b.truncate(b.len() - 3);
+        std::fs::write(&file, &b).unwrap();
+        assert!(picture(&file, 200).is_none(), "cut off");
+        std::fs::remove_file(file).unwrap();
+        let mut row = [0; 5];
+        unpack(&[1, 7, 8, 0x80, 0xff, 9, 5, 1], &mut row);
+        assert_eq!(row, [7, 8, 9, 9, 1]);
     }
     #[test]
     fn newest_wish_first_and_not_too_many() {

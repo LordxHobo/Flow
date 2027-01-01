@@ -37,6 +37,9 @@ pub struct Settings {
     pub tabs: Vec<PathBuf>,
     pub active_tab: usize,
     pub window: Option<Place>,
+    /// Of what is played, from 0 to 1.
+    pub volume: f32,
+    pub muted: bool,
 }
 
 impl Default for Settings {
@@ -51,6 +54,8 @@ impl Default for Settings {
             tabs: Vec::new(),
             active_tab: 0,
             window: None,
+            volume: 0.7,
+            muted: false,
         }
     }
 }

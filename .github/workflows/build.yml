@@ -21,6 +21,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
+      - name: Something to make test videos with
+        shell: pwsh
+        run: if (-not (Get-Command ffmpeg -ErrorAction Ignore)) { choco install ffmpeg -y --no-progress | Select-Object -Last 3 }
+
       - name: Test
         run: cargo test --workspace --release -- --nocapture
 

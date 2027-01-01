@@ -7,6 +7,8 @@ mod field;
 mod files;
 mod media;
 mod platform;
+mod preview;
+mod show;
 mod theme;
 mod view;
 mod watch;

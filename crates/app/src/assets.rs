@@ -43,6 +43,11 @@ icons!(
     "settings",
     "sort",
     "sort-down",
+    "play",
+    "pause",
+    "sound",
+    "mute",
+    "large",
 );
 
 impl AssetSource for Assets {

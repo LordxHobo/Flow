@@ -26,6 +26,9 @@ Windows may warn about it the first time: **More info**, then **Run anyway**.
 | `Ctrl+L`, or click beside the path | type or paste a path |
 | `Alt+Enter` | properties |
 | `Alt+P` | preview panel on or off |
+| `Space` | the selected file large; again to close |
+| large: `Left` / `Right` | the file before or after it |
+| large: `P`, `M`, `Shift+Left` / `Right` | play or pause, sound on or off, 5 seconds back or on |
 | `Ctrl+H` | hidden files on or off |
 | `F5` · `F11` · `Ctrl+,` | read again · full screen · settings |
 

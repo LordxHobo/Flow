@@ -46,6 +46,15 @@ pub fn count(n: usize, one: &str, many: &str) -> String {
     format!("{grouped} {many}")
 }
 
+/// How long something takes, or how far it is: 3:07, 1:02:09.
+pub fn clock(seconds: f64) -> String {
+    let s = if seconds.is_finite() { seconds.max(0.) as u64 } else { 0 };
+    match (s / 3600, s / 60 % 60, s % 60) {
+        (0, m, s) => format!("{m}:{s:02}"),
+        (h, m, s) => format!("{h}:{m:02}:{s:02}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,5 +85,12 @@ mod tests {
         assert!(date(now, today).starts_with("Today "));
         let old = date(now - Duration::from_secs(40 * 86400), today);
         assert!(!old.contains(':') && old.split(' ').count() == 3, "{old}");
+    }
+    #[test]
+    fn clocks() {
+        assert_eq!(clock(7.9), "0:07");
+        assert_eq!(clock(187.), "3:07");
+        assert_eq!(clock(3729.), "1:02:09");
+        assert_eq!(clock(f64::NAN), "0:00");
     }
 }

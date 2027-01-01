@@ -1,12 +1,13 @@
 //! What Flow knows and does. How it looks is in `view.rs`.
-use crate::media::{self, Key, Thumbs};
+use crate::media::{self, Thumbs};
 use crate::platform::{self, Drive};
+use crate::preview::{Panel, Pull};
 use crate::watch::Watcher;
 use crate::work::{Act, Confirm, Menu, PathBar, Rename, Work};
 use flow_core::band::{self, Area};
 use flow_core::cache::Cache;
 use flow_core::history::{self, History};
-use flow_core::kind::{self, Preview};
+use flow_core::kind;
 use flow_core::listing::{self, Entry, ListError, SortBy};
 use flow_core::select::Selection;
 use flow_core::settings::{self, Place, Settings, View};
@@ -20,9 +21,6 @@ use std::time::{Duration, Instant};
 const AT_ONCE: usize = 4000;
 /// So long the old folder stays while a slow one is read, so that fast ones never flash.
 const PATIENCE: Duration = Duration::from_millis(120);
-/// The panel moves everything beside it, so with the mouse it waits until this cannot be the first
-/// half of a double click.
-const PANEL_WAIT: Duration = Duration::from_millis(280);
 const TYPING: Duration = Duration::from_millis(900);
 
 pub struct Tab {
@@ -81,21 +79,6 @@ pub struct Band {
     roll: Option<Task<()>>,
 }
 
-pub enum Content {
-    Loading,
-    Image(Arc<RenderImage>),
-    Svg(PathBuf),
-    Text(SharedString),
-    Failed,
-}
-
-pub struct Panel {
-    key: Key,
-    pub entry: Entry,
-    pub content: Content,
-    pub pixels: Option<(u32, u32)>,
-}
-
 pub struct Flow {
     pub focus: FocusHandle,
     pub settings: Settings,
@@ -110,7 +93,13 @@ pub struct Flow {
     pub drives: Vec<(PathBuf, Option<Drive>)>,
     pub thumbs: Thumbs,
     pub panel: Option<Panel>,
-    panel_task: Option<Task<()>>,
+    pub panel_task: Option<Task<()>>,
+    /// The preview lies large over everything.
+    pub large: bool,
+    /// The window is wide enough for the preview beside the files.
+    pub roomy: bool,
+    /// The place in what plays, or how loud it is, is being pulled.
+    pub pull: Option<Pull>,
     pub settings_open: bool,
     /// And a button that undoes what it is about.
     pub toast: Option<(SharedString, Option<(u64, &'static str)>)>,
@@ -230,6 +219,9 @@ impl Flow {
             thumbs: Thumbs::default(),
             panel: None,
             panel_task: None,
+            large: false,
+            roomy: true,
+            pull: None,
             settings_open: false,
             toast: None,
             toast_task: None,
@@ -423,12 +415,18 @@ impl Flow {
         }
     }
     pub fn back(&mut self, cx: &mut Context<Self>) {
+        if self.large {
+            return self.enlarge(cx);
+        }
         if let Some(left) = self.tab_mut().history.back() {
             let find = (left.parent() == Some(self.tab().history.at())).then(|| history::title(&left));
             self.moved(find, cx);
         }
     }
     pub fn forward(&mut self, cx: &mut Context<Self>) {
+        if self.large {
+            return;
+        }
         if self.tab_mut().history.forward() {
             self.moved(None, cx);
         }
@@ -461,6 +459,7 @@ impl Flow {
             return;
         }
         self.active = ix;
+        self.large = false;
         self.band = None;
         self.clicked = None;
         self.typed.clear();
@@ -753,7 +752,7 @@ impl Flow {
             tab.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
         }
     }
-    fn step(&mut self, by: isize, extend: bool, cx: &mut Context<Self>) {
+    pub fn step(&mut self, by: isize, extend: bool, cx: &mut Context<Self>) {
         let tab = self.tab();
         let last = tab.entries.len() as isize - 1;
         if last < 0 {
@@ -786,81 +785,10 @@ impl Flow {
         if self.settings.view == View::Grid { rows * self.columns.max(1) as isize } else { rows }
     }
 
-    // ---- the preview panel ----
-
-    fn wanted(&self) -> Option<(Key, Entry)> {
-        if !self.settings.preview {
-            return None;
-        }
-        let tab = self.tab();
-        let entry = tab.sel.single(&tab.entries).filter(|e| !e.is_dir)?;
-        kind::preview_of(&entry.name)?;
-        Some(((tab.shown.join(&entry.name), entry.modified), entry.clone()))
-    }
-    pub fn selection_changed(&mut self, mouse: bool, cx: &mut Context<Self>) {
-        if self.band.as_ref().is_some_and(|b| b.drawn) {
-            return;
-        }
-        let wanted = self.wanted();
-        if self.panel.as_ref().map(|p| &p.key) == wanted.as_ref().map(|w| &w.0) {
-            self.panel_task = None;
-            return;
-        }
-        if mouse && self.panel.is_some() != wanted.is_some() {
-            self.panel_task = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(PANEL_WAIT).await;
-                this.update(cx, |f, cx| {
-                    let wanted = f.wanted();
-                    f.fill_panel(wanted, cx);
-                })
-                .ok();
-            }));
-        } else {
-            self.fill_panel(wanted, cx);
-        }
-    }
-    fn fill_panel(&mut self, wanted: Option<(Key, Entry)>, cx: &mut Context<Self>) {
-        self.panel_task = None;
-        if let Some(Panel { content: Content::Image(old), .. }) = self.panel.take() {
-            free(old, cx);
-        }
-        cx.notify();
-        let Some((key, entry)) = wanted else { return };
-        let path = key.0.clone();
-        let how = kind::preview_of(&entry.name);
-        let svg = kind::extension(&entry.name).as_deref() == Some("svg");
-        self.panel = Some(Panel { key, entry, content: if svg { Content::Svg(path.clone()) } else { Content::Loading }, pixels: None });
-        if svg {
-            return;
-        }
-        // Dropped, and with it forgotten, as soon as something else is selected.
-        self.panel_task = Some(cx.spawn(async move |this, cx| {
-            let (content, pixels) = cx
-                .background_spawn(async move {
-                    match how {
-                        Some(Preview::Image) => match media::picture(&path, 1000) {
-                            Some(p) => (Content::Image(p.image), Some((p.width, p.height))),
-                            None => (Content::Failed, None),
-                        },
-                        _ => (media::text(&path).map_or(Content::Failed, |t| Content::Text(t.into())), None),
-                    }
-                })
-                .await;
-            this.update(cx, |f, cx| {
-                if let Some(panel) = &mut f.panel {
-                    panel.content = content;
-                    panel.pixels = pixels;
-                    cx.notify();
-                }
-            })
-            .ok();
-        }));
-    }
-
     // ---- thumbnails ----
 
     pub fn thumb(&mut self, folder: &Path, entry: &Entry, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
-        if entry.is_dir || kind::preview_of(&entry.name) != Some(Preview::Image) || entry.name.to_lowercase().ends_with(".svg") {
+        if entry.is_dir || kind::thumb_of(&entry.name).is_none() {
             return None;
         }
         let image = self.thumbs.get(&(folder.join(&entry.name), entry.modified));
@@ -873,7 +801,7 @@ impl Flow {
         while let Some(key) = self.thumbs.next() {
             cx.spawn(async move |this, cx| {
                 let path = key.0.clone();
-                let made = cx.background_spawn(async move { media::picture(&path, media::THUMB) }).await;
+                let made = cx.background_spawn(async move { media::small(&path) }).await;
                 this.update(cx, |f, cx| {
                     for old in f.thumbs.done(key, made.map(|p| p.image)) {
                         free(old, cx);
@@ -912,7 +840,7 @@ impl Flow {
         self.settings.tabs = self.tabs.iter().map(|t| t.history.at().to_path_buf()).collect();
         self.settings.active_tab = self.active;
     }
-    fn save_soon(&mut self, cx: &mut Context<Self>) {
+    pub fn save_soon(&mut self, cx: &mut Context<Self>) {
         self.save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(500)).await;
             let Ok((file, settings)) = this.update(cx, |f, _| {
@@ -949,6 +877,11 @@ impl Flow {
                 self.settings_open = false;
                 cx.notify();
             }
+            cx.stop_propagation();
+            return;
+        }
+        if self.large {
+            self.large_key(key, m, cx);
             cx.stop_propagation();
             return;
         }
@@ -1007,6 +940,8 @@ impl Flow {
                     self.open(ix, cx);
                 }
             }
+            // In the middle of typing a name it is a part of that.
+            "space" if plain && !m.shift && (self.typed.is_empty() || self.typed_at.elapsed() > TYPING) => self.enlarge(cx),
             "escape" => self.deselect(cx),
             "down" if plain => self.step(across, m.shift, cx),
             "up" if plain => self.step(-across, m.shift, cx),
@@ -1061,7 +996,7 @@ fn digit(key: &str) -> Option<usize> {
 }
 
 /// Takes a picture off the graphics card. Later, because the window may be busy right now.
-fn free(image: Arc<RenderImage>, cx: &mut Context<Flow>) {
+pub fn free(image: Arc<RenderImage>, cx: &mut Context<Flow>) {
     cx.defer(move |cx| cx.drop_image(image, None));
 }
 
