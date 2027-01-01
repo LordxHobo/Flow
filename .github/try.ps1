@@ -116,4 +116,30 @@ Keys '{RIGHT}' 2500; Keys 'p' 2500; Shot '28-sound'; Keys '{RIGHT}' 2500; Shot '
 Keys '{ESC}'; Keys '{HOME}' 2500; Keys '{DEL}' 2500; Check 'delete a PDF while it is shown' (-not (Test-Path "$v\a.pdf"))
 Keys '{HOME}' 2000; Keys ' ' 1500; Keys 'p' 2000; Keys ' ' 1000; Keys '{DEL}' 2500; Check 'delete a video while it plays' (-not (Test-Path "$v\b.mp4")); Shot '32-after'
 $p.Refresh(); Check 'still running after the previews' (-not $p.HasExited); if (-not $p.HasExited) { "Memory: {0:N0} MB" -f ($p.WorkingSet64 / 1MB); Stop-Process $p }
+
+# An update: an older Flow, and a place on this computer that has a newer one.
+$web = 'C:\flowweb'; $app = 'C:\flowapp'
+New-Item -ItemType Directory "$web\latest\download", "$web\download\v9.0.0", $app -Force | Out-Null
+Copy-Item target\release\Flow.exe "$app\Flow.exe"
+# The same program, with something behind it that it does not mind.
+[IO.File]::WriteAllBytes("$web\download\v9.0.0\Flow.exe", [IO.File]::ReadAllBytes("$app\Flow.exe") + [byte[]](1, 2, 3))
+$sum = (Get-FileHash "$web\download\v9.0.0\Flow.exe").Hash
+"{`"version`":`"9.0.0`",`"sha256`":`"$('0' * 64)`"}" | Set-Content "$web\latest\download\latest.json"
+$server = Start-Process python -ArgumentList '-m', 'http.server', '8123', '--bind', '127.0.0.1', '--directory', $web -PassThru -WindowStyle Hidden
+'{"restore_tabs":false,"seen":"0.2.1","window":{"x":0,"y":0,"w":1010,"h":720}}' | Set-Content C:\flowdata\Flow\settings.json
+$env:FLOW_PRETEND = '0.3.0'; $env:FLOW_UPDATES = 'http://127.0.0.1:8123'
+$p = Start-Process "$app\Flow.exe" -ArgumentList $v -PassThru; Start-Sleep 4; $p.Refresh(); [M]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+Shot '40-news'; Keys '{ESC}'; Keys '^t' 9000
+Check 'a wrong sum changes nothing' ((Get-FileHash "$app\Flow.exe").Hash -ne $sum -and (Get-ChildItem $app).Count -eq 1)
+"{`"version`":`"9.0.0`",`"sha256`":`"$sum`"}" | Set-Content "$web\latest\download\latest.json"
+Stop-Process $p; Start-Sleep 1
+$p = Start-Process "$app\Flow.exe" -ArgumentList $v -PassThru; Start-Sleep 3; $p.Refresh(); [M]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+Keys '^t' 15000; Keys '^,' 800; Shot '41-settings'; Keys '{ESC}'; Shot '42-ready'
+Check 'the new one is in its place' ((Get-FileHash "$app\Flow.exe").Hash -eq $sum -and (Get-ChildItem $app).Count -eq 1)
+[M]::Click(604, 688); Start-Sleep 10
+$now = @(Get-Process Flow -ErrorAction Ignore)
+Check 'restarted as the new one' ($p.HasExited -and $now.Count -eq 1 -and $now[0].Path -eq "$app\Flow.exe")
+Shot '43-restarted'
+Check 'the old one is cleaned up' (-not (Get-ChildItem C:\flowdata\Flow\update -ErrorAction Ignore))
+$now | Stop-Process; Stop-Process $server; Remove-Item Env:FLOW_PRETEND, Env:FLOW_UPDATES
 if ($script:bad) { throw "$script:bad checks went wrong" }

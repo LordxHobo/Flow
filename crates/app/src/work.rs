@@ -98,6 +98,7 @@ pub struct Menu {
 }
 
 pub enum Confirm {
+    Recycle(Vec<PathBuf>),
     Erase(Vec<PathBuf>),
     Leave,
 }
@@ -105,6 +106,9 @@ impl Confirm {
     /// The question, what it means, and the button that goes on.
     pub fn text(&self) -> (String, &'static str, &'static str) {
         match self {
+            Confirm::Recycle(v) => {
+                (format!("Delete {}?", what(v)), "You can still get it back from the Recycle Bin, or with Ctrl+Z.", "Delete")
+            }
             Confirm::Erase(v) => (format!("Delete {} for good?", what(v)), "This skips the Recycle Bin, so it can't be undone.", "Delete"),
             Confirm::Leave => ("Flow is still working".into(), "Closing now stops it. What is done so far stays.", "Stop and close"),
         }
@@ -249,6 +253,10 @@ impl Flow {
 
     pub fn answer(&mut self, yes: bool, cx: &mut Context<Self>) {
         match self.confirm.take() {
+            Some(Confirm::Recycle(v)) if yes => {
+                let label = format!("Deleting {}", what(&v));
+                self.start(Job::Recycle(v), label, false, cx);
+            }
             Some(Confirm::Erase(v)) if yes => {
                 let label = format!("Deleting {}", what(&v));
                 self.start(Job::Erase(v), label, false, cx);
@@ -736,6 +744,7 @@ impl Flow {
             }
             Act::Pin => folder.into_iter().for_each(|p| self.pin(p, None, cx)),
             Act::Unpin => folder.into_iter().for_each(|p| self.unpin_path(&p, cx)),
+            Act::Delete if self.settings.ask_delete => self.confirm = Some(Confirm::Recycle(paths)),
             Act::Delete => {
                 let label = format!("Deleting {}", what(&paths));
                 self.start(Job::Recycle(paths), label, false, cx);

@@ -8,18 +8,35 @@ mod files;
 mod media;
 mod platform;
 mod preview;
+mod settings;
 mod show;
 mod theme;
+mod update;
 mod view;
 mod watch;
 mod work;
 
+use flow_core::news;
 use gpui::*;
 use std::path::PathBuf;
 
+/// Also what the page of each release says.
+pub const NEWS: &str = include_str!("../../../CHANGELOG.md");
+
 fn main() {
+    let word = std::env::args().nth(1).unwrap_or_default();
+    if word == update::TRY {
+        // Getting this far is all that it is about.
+        return;
+    }
+    update::exe();
     let file = platform::settings_file();
-    let settings = flow_core::settings::load(&file);
+    let known = file.exists();
+    let mut settings = flow_core::settings::load(&file);
+    let all = news::parse(NEWS);
+    let fresh = if known { news::since(&all, settings.seen.as_deref()) } else { Vec::new() };
+    settings.seen = Some(env!("CARGO_PKG_VERSION").into());
+    let again = word == update::TOOK_OVER;
     let open = std::env::args_os().nth(1).map(PathBuf::from).filter(|p| p.is_dir());
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
         cx.text_system().add_fonts(assets::fonts()).expect("the built-in font");
@@ -48,7 +65,9 @@ fn main() {
             app_id: Some("Flow".into()),
             ..Default::default()
         };
-        let window = cx.open_window(options, |window, cx| cx.new(|cx| app::Flow::new(settings, file, open, window, cx)));
+        let window = cx.open_window(options, move |window, cx| {
+            cx.new(|cx| app::Flow::new(settings, file, app::Start { open, again, fresh }, window, cx))
+        });
         cx.spawn(async move |cx| {
             window.await.expect("a window");
             cx.update(|cx| cx.activate(true));

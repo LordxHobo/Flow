@@ -2,6 +2,7 @@
 use crate::media::{self, Thumbs};
 use crate::platform::{self, Drive};
 use crate::preview::{Panel, Pull};
+use crate::update::Update;
 use crate::watch::Watcher;
 use crate::work::{Act, Confirm, Menu, PathBar, Rename, Work};
 use flow_core::band::{self, Area};
@@ -9,6 +10,7 @@ use flow_core::cache::Cache;
 use flow_core::history::{self, History};
 use flow_core::kind;
 use flow_core::listing::{self, Entry, ListError, SortBy};
+use flow_core::news::News;
 use flow_core::select::Selection;
 use flow_core::settings::{self, Place, Settings, View};
 use gpui::*;
@@ -79,10 +81,18 @@ pub struct Band {
     roll: Option<Task<()>>,
 }
 
+/// How Flow was started.
+pub struct Start {
+    pub open: Option<PathBuf>,
+    /// In the place of an older version, which had these tabs open.
+    pub again: bool,
+    pub fresh: Vec<News>,
+}
+
 pub struct Flow {
     pub focus: FocusHandle,
     pub settings: Settings,
-    file: PathBuf,
+    pub file: PathBuf,
     pub home: PathBuf,
     pub tabs: Vec<Tab>,
     pub active: usize,
@@ -101,6 +111,12 @@ pub struct Flow {
     /// The place in what plays, or how loud it is, is being pulled.
     pub pull: Option<Pull>,
     pub settings_open: bool,
+    /// What is new, while it is being told.
+    pub news: Vec<News>,
+    pub update: Update,
+    /// "Later" was said to it.
+    pub update_hidden: bool,
+    pub update_task: Option<Task<()>>,
     /// And a button that undoes what it is about.
     pub toast: Option<(SharedString, Option<(u64, &'static str)>)>,
     toast_task: Option<Task<()>>,
@@ -140,14 +156,14 @@ pub struct Flow {
 }
 
 impl Flow {
-    pub fn new(mut settings: Settings, file: PathBuf, open: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(mut settings: Settings, file: PathBuf, start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let home = platform::home();
         if settings.pins.is_none() {
             settings.pins = Some(platform::usual_pins());
         }
-        let mut places = if settings.restore_tabs { settings.tabs.clone() } else { Vec::new() };
+        let mut places = if settings.restore_tabs || start.again { settings.tabs.clone() } else { Vec::new() };
         let mut active = settings.active_tab;
-        if let Some(open) = open {
+        if let Some(open) = start.open {
             places.push(open);
             active = places.len() - 1;
         }
@@ -223,6 +239,10 @@ impl Flow {
             roomy: true,
             pull: None,
             settings_open: false,
+            news: start.fresh,
+            update: Update::default(),
+            update_hidden: false,
+            update_task: None,
             toast: None,
             toast_task: None,
             save_task: None,
@@ -246,10 +266,11 @@ impl Flow {
             menu_paste: false,
             confirm: None,
             _subs: subs,
-            _tasks: vec![on_change, on_drives],
+            _tasks: vec![on_change, on_drives, Self::keep_updated(cx)],
         };
         flow.load(flow.active, cx).detach();
         flow.watch();
+        flow.save_soon(cx);
         crate::files::take_drops(flow.window);
         flow
     }
@@ -441,6 +462,10 @@ impl Flow {
 
     // ---- tabs ----
 
+    pub fn new_tab(&mut self, cx: &mut Context<Self>) {
+        let at = if self.settings.tab_here { self.tab().history.at().to_path_buf() } else { self.home.clone() };
+        self.open_tab(at, true, cx);
+    }
     pub fn open_tab(&mut self, at: PathBuf, front: bool, cx: &mut Context<Self>) {
         let tab = Tab::new(self.next_id, at);
         self.next_id += 1;
@@ -724,7 +749,7 @@ impl Flow {
     }
     fn touch(&mut self, cx: &mut Context<Self>) {
         let Some((area, bounds, _)) = self.band_area() else { return };
-        let grid = crate::view::measures(self.settings.view, self.columns, bounds.size.width.into());
+        let grid = crate::view::measures(self.settings.view, self.columns, bounds.size.width.into(), self.row_high());
         let touched = band::touched(area, grid, self.tab().entries.len());
         cx.notify();
         let Some(band) = self.band.as_mut().filter(|b| b.touched != touched) else { return };
@@ -852,7 +877,7 @@ impl Flow {
             let _ = cx.background_spawn(async move { settings::save(&file, &settings) }).await;
         }));
     }
-    fn save_now(&mut self) {
+    pub fn save_now(&mut self) {
         self.collect();
         let _ = settings::save(&self.file, &self.settings);
     }
@@ -869,6 +894,14 @@ impl Flow {
         }
         if self.confirm.is_some() || self.menu.is_some() {
             self.overlay_key(key, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if !self.news.is_empty() {
+            if matches!(key, "escape" | "enter" | "space") {
+                self.news.clear();
+                cx.notify();
+            }
             cx.stop_propagation();
             return;
         }
@@ -893,7 +926,7 @@ impl Flow {
             "tab" if m.control && m.shift => self.activate((self.active + self.tabs.len() - 1) % self.tabs.len(), cx),
             "tab" if m.control => self.activate((self.active + 1) % self.tabs.len(), cx),
             "t" if m.control && m.shift => self.reopen(cx),
-            "t" if m.control => self.open_tab(self.home.clone(), true, cx),
+            "t" if m.control => self.new_tab(cx),
             "w" | "f4" if m.control && !m.alt => self.close_tab(self.active, cx),
             "a" if m.control => {
                 let tab = &mut self.tabs[self.active];

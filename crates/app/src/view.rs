@@ -6,7 +6,7 @@ use crate::work::{About, Act};
 use flow_core::band::Grid;
 use flow_core::format;
 use flow_core::history::{crumbs, title};
-use flow_core::kind::{Kind, Thumb, type_label};
+use flow_core::kind::{Kind, Thumb, short, type_label};
 use flow_core::listing::{Entry, SortBy};
 use flow_core::settings::View;
 use gpui::prelude::FluentBuilder as _;
@@ -19,6 +19,7 @@ pub const EDGE: f32 = 12.;
 const SIDEBAR: f32 = 224.;
 pub const PANEL: f32 = 316.;
 const ROW: f32 = 38.;
+const ROW_COMPACT: f32 = 29.;
 const CELL: f32 = 172.;
 const CELL_HIGH: f32 = 162.;
 /// Below this the window is too narrow for the preview beside the files.
@@ -147,7 +148,7 @@ fn words(id: &'static str, label: &'static str, over: u32) -> Stateful<Div> {
         .hover(move |s| s.bg(c(over)))
         .child(label)
 }
-fn dot(on: bool) -> Div {
+pub fn dot(on: bool) -> Div {
     div().size(px(6.)).rounded_full().flex_none().when(on, |d| d.bg(c(t::RED)))
 }
 pub fn button(id: impl Into<ElementId>, name: &str, label: &'static str, on: bool) -> Stateful<Div> {
@@ -356,7 +357,8 @@ impl Render for Flow {
             )
             .child(self.bottom(cx))
             .when(self.large, |d| d.child(self.panel_large(window, cx)))
-            .when(self.settings_open, |d| d.child(self.settings_card(cx)))
+            .when(self.settings_open, |d| d.child(self.settings_card(window, cx)))
+            .when(!self.news.is_empty(), |d| d.child(self.news_card(window, cx)))
             .children(self.band_box())
             .child(follow(cx.entity()))
             .children(self.hints_card(wide, cx))
@@ -468,7 +470,7 @@ impl Flow {
                     .child(
                         button("new-tab", "plus", "New tab", true)
                             .tooltip(tip("New tab  ·  Ctrl+T"))
-                            .on_click(cx.listener(|f, _, _, cx| f.open_tab(f.home.clone(), true, cx))),
+                            .on_click(cx.listener(|f, _, _, cx| f.new_tab(cx))),
                     ),
             )
             // The window is moved by what is left of the row.
@@ -1044,7 +1046,8 @@ impl Flow {
                 .border_1()
                 .border_color(c(t::RED))
                 .child(r.field.clone()),
-            _ => div().truncate().child(e.name.clone()),
+            _ if self.settings.endings || e.is_dir => div().truncate().child(e.name.clone()),
+            _ => div().truncate().child(short(&e.name).to_string()),
         }
     }
 
@@ -1060,7 +1063,7 @@ impl Flow {
                     .item(ix, e, cx)
                     .flex()
                     .items_center()
-                    .h(px(ROW))
+                    .h(px(self.row_high()))
                     .w_full()
                     .px(px(14.))
                     .rounded(px(14.))
@@ -1245,6 +1248,7 @@ impl Flow {
                     .child(div().w(px(34.)).flex_none().text_color(c(t::GREY)).child(format!("{:.0}%", done * 100.)))
                     .child(small("stop", if stopping { "Stopping…" } else { "Cancel" }).on_click(move |_, _, _| shared.stop()))
             }))
+            .children(self.update_pill(part(), cx))
             .children(self.toast.clone().map(|(what, undo)| {
                 let undo = undo.filter(|u| !u.1.is_empty());
                 part()
@@ -1400,121 +1404,9 @@ impl Flow {
         )
     }
 
-    // ---- settings ----
-
-    fn settings_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        type Flip = fn(&mut flow_core::settings::Settings);
-        let row = |id: &'static str, name: &'static str, more: &'static str, on: bool, flip: Flip| {
-            div()
-                .id(id)
-                .role(Role::Switch)
-                .aria_label(name)
-                .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .flex()
-                .items_center()
-                .gap(px(20.))
-                .px(px(16.))
-                .py(px(12.))
-                .rounded(px(18.))
-                .hover(|s| s.bg(c(t::HOVER)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.))
-                        .child(div().font_weight(FontWeight::MEDIUM).child(name))
-                        .child(div().text_size(px(12.)).text_color(c(t::GREY)).child(more)),
-                )
-                .child(
-                    div()
-                        .w(px(40.))
-                        .h(px(24.))
-                        .p(px(3.))
-                        .flex_none()
-                        .rounded(px(12.))
-                        .flex()
-                        .bg(c(if on { t::RED } else { 0x3a3636 }))
-                        .when(on, |d| d.justify_end())
-                        .child(div().size(px(18.)).rounded(px(9.)).bg(c(0xffffff))),
-                )
-                .on_click(cx.listener(move |f, _, _, cx| f.change(cx, flip)))
-        };
-        let close = cx.listener(|f: &mut Self, _: &MouseDownEvent, _, cx| {
-            f.settings_open = false;
-            cx.notify();
-        });
-        let speed = self.took.map_or(String::new(), |t| format!("  ·  last folder opened in {:.1} ms", t.as_secs_f64() * 1000.));
-        div()
-            .id("shade")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(t::shade())
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_mouse_down(MouseButton::Left, close)
-            .child(
-                div()
-                    .id("card")
-                    .role(Role::Dialog)
-                    .aria_label("Settings")
-                    .w(px(460.))
-                    .p(px(10.))
-                    .rounded(px(26.))
-                    .bg(c(t::RAISED))
-                    .border_1()
-                    .border_color(c(0x353131))
-                    .flex()
-                    .flex_col()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .pl(px(16.))
-                            .pr(px(4.))
-                            .py(px(4.))
-                            .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child("Settings"))
-                            .child(button("close-settings", "close", "Close settings", true).on_click(cx.listener(|f, _, _, cx| {
-                                f.settings_open = false;
-                                cx.notify();
-                            }))),
-                    )
-                    .child(row(
-                        "set-preview",
-                        "Preview panel",
-                        "Opens when you select something it can show. Space shows it large.",
-                        self.settings.preview,
-                        |s| s.preview = !s.preview,
-                    ))
-                    .child(row(
-                        "set-hidden",
-                        "Hidden files",
-                        "Show files and folders that Windows hides.",
-                        self.settings.show_hidden,
-                        |s| s.show_hidden = !s.show_hidden,
-                    ))
-                    .child(row(
-                        "set-tabs",
-                        "Reopen tabs",
-                        "Start with the tabs that were open last time.",
-                        self.settings.restore_tabs,
-                        |s| s.restore_tabs = !s.restore_tabs,
-                    ))
-                    .child(
-                        div()
-                            .px(px(16.))
-                            .pt(px(10.))
-                            .pb(px(8.))
-                            .text_size(px(12.))
-                            .text_color(c(t::GREY))
-                            .child(format!("Flow {}{speed}", env!("CARGO_PKG_VERSION"))),
-                    ),
-            )
+    /// A row of the list.
+    pub fn row_high(&self) -> f32 {
+        if self.settings.compact { ROW_COMPACT } else { ROW }
     }
 }
 
@@ -1552,9 +1444,9 @@ fn follow(flow: Entity<Flow>) -> impl IntoElement {
 }
 
 /// Where the entries are, for a list this wide.
-pub fn measures(view: View, columns: usize, wide: f32) -> Grid {
+pub fn measures(view: View, columns: usize, wide: f32, row: f32) -> Grid {
     match view {
-        View::List => Grid { columns: 1, left: 8., wide: wide - 16., high: ROW, gap_x: 0., gap_y: 0. },
+        View::List => Grid { columns: 1, left: 8., wide: wide - 16., high: row, gap_x: 0., gap_y: 0. },
         View::Grid => {
             let n = columns.max(1) as f32;
             Grid { columns, left: 14., wide: (wide - 28. - 8. * (n - 1.)) / n, high: CELL_HIGH - 8., gap_x: 8., gap_y: 8. }

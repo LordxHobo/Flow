@@ -49,11 +49,14 @@ pub enum SortBy {
 pub struct Order {
     pub by: SortBy,
     pub descending: bool,
+    /// Folders stand between the files instead of before them.
+    #[serde(default)]
+    pub mixed: bool,
 }
 
 impl Default for Order {
     fn default() -> Self {
-        Order { by: SortBy::Name, descending: false }
+        Order { by: SortBy::Name, descending: false, mixed: false }
     }
 }
 
@@ -62,9 +65,9 @@ impl Order {
     /// most useful, which is newest and biggest first.
     pub fn clicked(self, by: SortBy) -> Order {
         if self.by == by {
-            Order { by, descending: !self.descending }
+            Order { descending: !self.descending, ..self }
         } else {
-            Order { by, descending: matches!(by, SortBy::Modified | SortBy::Size) }
+            Order { by, descending: matches!(by, SortBy::Modified | SortBy::Size), ..self }
         }
     }
 }
@@ -110,7 +113,7 @@ fn look(item: &std::fs::DirEntry, meta: &std::fs::Metadata, name: &str) -> (bool
     (is_dir, name.starts_with('.'))
 }
 
-/// The entries to show, in order. Folders always come first.
+/// The entries to show, in order.
 pub fn arrange(entries: &[Entry], order: Order, show_hidden: bool) -> Vec<Entry> {
     let mut shown: Vec<(Vec<Part>, String, Entry)> = entries
         .iter()
@@ -121,7 +124,8 @@ pub fn arrange(entries: &[Entry], order: Order, show_hidden: bool) -> Vec<Entry>
         })
         .collect();
     shown.sort_by(|(ka, la, a), (kb, lb, b)| {
-        b.is_dir.cmp(&a.is_dir).then_with(|| {
+        let folders = if order.mixed { Ordering::Equal } else { b.is_dir.cmp(&a.is_dir) };
+        folders.then_with(|| {
             let main = match order.by {
                 SortBy::Name => Ordering::Equal,
                 SortBy::Modified => a.modified.cmp(&b.modified),

@@ -8,6 +8,7 @@ pub mod history;
 pub mod kind;
 pub mod listing;
 pub mod names;
+pub mod news;
 pub mod select;
 pub mod settings;
 pub mod undo;

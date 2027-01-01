@@ -5,6 +5,9 @@ A fast file explorer for Windows 11, made to match the [Smooth](https://github.c
 Download `Flow.exe` from the latest release and run it. There is nothing to install. It isn't signed, so
 Windows may warn about it the first time: **More info**, then **Run anyway**.
 
+After that it keeps itself up to date: it looks for a new release here every few hours, checks what it downloaded, and asks to
+restart. That can be turned off in the settings. What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
+
 ## Shortcuts
 
 | Keys | |

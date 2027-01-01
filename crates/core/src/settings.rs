@@ -40,6 +40,17 @@ pub struct Settings {
     /// Of what is played, from 0 to 1.
     pub volume: f32,
     pub muted: bool,
+    /// Names with their ending: notes.txt instead of notes.
+    pub endings: bool,
+    /// Less room between the rows of the list.
+    pub compact: bool,
+    /// New tabs start where you are, instead of at home.
+    pub tab_here: bool,
+    pub ask_delete: bool,
+    /// Fetch new versions by itself.
+    pub updates: bool,
+    /// The version that was used last, to tell what is new since.
+    pub seen: Option<String>,
 }
 
 impl Default for Settings {
@@ -56,6 +67,12 @@ impl Default for Settings {
             window: None,
             volume: 0.7,
             muted: false,
+            endings: true,
+            compact: false,
+            tab_here: false,
+            ask_delete: false,
+            updates: true,
+            seen: None,
         }
     }
 }

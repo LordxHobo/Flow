@@ -169,6 +169,14 @@ pub fn preview_of(name: &str) -> Option<Preview> {
     }
 }
 
+/// The name without its ending, where the icon and the type already tell what it is.
+pub fn short(name: &str) -> &str {
+    match name.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() && kind_of(name) != Kind::Other => stem,
+        _ => name,
+    }
+}
+
 pub fn thumb_of(name: &str) -> Option<Thumb> {
     match kind_of(name) {
         Kind::Image => (!matches!(extension(name)?.as_str(), "svg" | "vtf")).then_some(Thumb::Picture),
@@ -242,6 +250,7 @@ mod tests {
         assert_eq!(thumb_of("a.docx"), Some(Thumb::Windows));
         assert_eq!(thumb_of("a.exe"), Some(Thumb::Icon));
         assert_eq!(thumb_of("a.svg"), None);
+        assert_eq!([short("a.b.mp4"), short(".gitignore"), short("a.qqq"), short("a")], ["a.b", ".gitignore", "a.qqq", "a"]);
     }
     #[test]
     fn labels_read_well() {

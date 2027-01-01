@@ -81,10 +81,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           v="v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          # What Flow asks for when it looks for a new version.
+          echo "{\"version\":\"${v#v}\",\"sha256\":\"$(sha256sum target/release/Flow.exe | cut -d' ' -f1)\"}" | tee latest.json
+          { echo "Download Flow.exe and run it. Nothing to install."; echo; awk -v h="## ${v#v} " 'index($0, "## ") == 1 { on = index($0, h) == 1; next } on' CHANGELOG.md; } | tee notes.md
           if gh release view "$v" >/dev/null 2>&1; then
-            gh release upload "$v" target/release/Flow.exe --clobber
+            gh release upload "$v" target/release/Flow.exe latest.json --clobber
           else
-            gh release create "$v" target/release/Flow.exe --title "Flow $v" --target "$GITHUB_SHA" --notes "Download Flow.exe and run it. Nothing to install."
+            gh release create "$v" target/release/Flow.exe latest.json --title "Flow $v" --target "$GITHUB_SHA" --notes-file notes.md
           fi
 
   # The machines have no sound card, so this one gets a pretended one. On its own, because that comes
