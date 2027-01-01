@@ -69,8 +69,13 @@ fn main() {
             cx.new(|cx| app::Flow::new(settings, file, app::Start { open, again, fresh }, window, cx))
         });
         cx.spawn(async move |cx| {
-            window.await.expect("a window");
+            let window = window.await.expect("a window");
             cx.update(|cx| cx.activate(true));
+            if again {
+                // The old one is closing just now, and Windows then puts something else in front.
+                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                let _ = window.update(cx, |_, window, _| window.activate_window());
+            }
         })
         .detach();
     });
