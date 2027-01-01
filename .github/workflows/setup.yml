@@ -1,0 +1,30 @@
+name: Setup window
+on:
+  push:
+    branches: [setup-try]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          New-Item -ItemType Directory target\release -Force | Out-Null
+          Invoke-WebRequest https://github.com/LordxHobo/Flow/releases/download/v0.4.0/Flow.exe -OutFile target\release\Flow.exe
+          $c = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"; if (-not (Test-Path $c)) { choco install innosetup -y --no-progress | Select-Object -Last 2 }
+          (Get-Item $c).VersionInfo.ProductVersion
+          & $c /Qp /DVersion=0.5.0 installer\flow.iss
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          New-Item -ItemType Directory shots | Out-Null
+          function Shot($n) { $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object Drawing.Bitmap $b.Width, $b.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size); $i.Save("$pwd\shots\$n.png") }
+          $p = Start-Process target\installer\Flow-Setup.exe -ArgumentList "/LOG=$pwd\shots\log.txt" -PassThru
+          1..6 | ForEach-Object { Start-Sleep 3; "$_ exited: $($p.HasExited)"; Get-Process Flow-Setup* | Format-Table Id, Name, MainWindowTitle, Path }
+          Shot '1'
+          $s = New-Object -ComObject WScript.Shell; $s.AppActivate('Setup') ; Start-Sleep 1; [Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 6; Shot '2'
+          "exit $($p.ExitCode)"; Get-Content shots\log.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots, path: shots }
