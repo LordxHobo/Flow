@@ -86,3 +86,25 @@ jobs:
           else
             gh release create "$v" target/release/Flow.exe --title "Flow $v" --target "$GITHUB_SHA" --notes "Download Flow.exe and run it. Nothing to install."
           fi
+
+  # The machines have no sound card, so this one gets a pretended one. On its own, because that comes
+  # from elsewhere: here it can touch neither the repository nor what is released.
+  sound:
+    if: github.ref == 'refs/heads/test'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
+      - name: Play something
+        shell: pwsh
+        env:
+          FLOW_HEARS: 1
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction Ignore)) { choco install ffmpeg -y --no-progress | Select-Object -Last 3 }
+          cargo test -p flow show::tests -- --nocapture

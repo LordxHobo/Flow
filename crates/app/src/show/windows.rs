@@ -491,7 +491,15 @@ pub fn play(path: &Path, sound_only: bool, own: Sender<Order>, heard: &Receiver<
                         fit = new;
                     }
                     Order::Quit => return Some(()),
-                    Order::Event(e) if e == MF_MEDIA_ENGINE_EVENT_ERROR.0 as u32 => return None,
+                    Order::Event(e) if e == MF_MEDIA_ENGINE_EVENT_ERROR.0 as u32 => {
+                        let why = engine.GetError().and_then(|e| e.GetExtendedErrorCode());
+                        let why = why.err().map(|e| e.code());
+                        #[cfg(test)]
+                        println!("the player says {why:?}");
+                        let deaf = [MF_E_NO_AUDIO_PLAYBACK_DEVICE, MF_E_AUDIO_PLAYBACK_DEVICE_INVALIDATED];
+                        out.say(|s| s.deaf = why.is_some_and(|w| deaf.contains(&w)));
+                        return None;
+                    }
                     Order::Event(_) => {}
                 }
             }

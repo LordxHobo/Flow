@@ -99,10 +99,23 @@ fn sound() {
     assert_eq!((facts.title.as_deref(), facts.artist.as_deref()), (Some("A tone"), Some("Nobody")));
     let (player, _woken) = Player::new(file.clone(), true, 0.);
     player.tell(Order::Play(true));
-    // A machine without a sound card cannot play it, and has to say so.
+    // A machine without a sound card cannot play it, and has to say why.
     assert!(wait(&player, |s| s.failed || s.now > 0.5));
-    let s = player.state();
-    println!("sound: failed {} at {}", s.failed, s.now);
+    let (failed, deaf, now) = {
+        let s = player.state();
+        (s.failed, s.deaf, s.now)
+    };
+    println!("sound: failed {failed} deaf {deaf} at {now}");
+    if std::env::var_os("FLOW_HEARS").is_none() {
+        return;
+    }
+    assert!(!player.state().failed, "there is a sound card");
+    player.tell(Order::Play(false));
+    assert!(wait(&player, |s| !s.playing));
+    player.tell(Order::Seek(2.));
+    assert!(wait(&player, |s| (s.now - 2.).abs() < 0.2), "skips");
+    player.tell(Order::Play(true));
+    assert!(wait(&player, |s| s.ended), "and ends");
 }
 #[test]
 fn what_is_no_video_fails() {

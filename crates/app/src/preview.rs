@@ -76,6 +76,7 @@ struct Film {
     long: f64,
     playing: bool,
     failed: bool,
+    deaf: bool,
     fit: (u32, u32),
     bar: Rc<Cell<Bounds<Pixels>>>,
     loud: Rc<Cell<Bounds<Pixels>>>,
@@ -150,6 +151,7 @@ impl Flow {
         let how = if entry.is_dir { None } else { kind::preview_of(&entry.name) };
         let fine = self.large;
         let content = match how {
+            None if entry.kind == kind::Kind::App => Content::Loading,
             None => Content::Plain,
             Some(Preview::Image) if kind::extension(&entry.name).as_deref() == Some("svg") => Content::Svg(path.clone()),
             Some(Preview::Video | Preview::Audio) => Content::Film(Film {
@@ -160,6 +162,7 @@ impl Flow {
                 long: 0.,
                 playing: false,
                 failed: false,
+                deaf: false,
                 fit: (0, 0),
                 bar: Rc::default(),
                 loud: Rc::default(),
@@ -350,7 +353,7 @@ impl Flow {
                 film.long = state.long;
             }
             film.playing = state.playing;
-            film.failed = state.failed;
+            (film.failed, film.deaf) = (state.failed, state.deaf);
             state.frame.take()
         };
         if film.failed {
@@ -756,7 +759,11 @@ impl Flow {
             }
             Content::Film(film) => {
                 if film.failed {
-                    return note("Windows can't play this kind of file");
+                    return note(if film.deaf {
+                        "There are no speakers or headphones to play this on"
+                    } else {
+                        "Windows can't play this kind of file"
+                    });
                 }
                 let size = panel.pixels.map(|(w, h)| (w as f32, h as f32)).or_else(|| {
                     let s = film.picture.as_ref()?.size(0);
@@ -935,7 +942,9 @@ fn read(how: Option<Preview>, path: PathBuf, fine: bool) -> Found {
         Some(Preview::Pdf) => {
             return Pdf::open(&path).map_or(Found::No("This PDF can't be shown. It may have a password."), Found::Pdf);
         }
-        _ => media::text(&path).map(Found::Text),
+        Some(_) => media::text(&path).map(Found::Text),
+        // How large the icon is says nothing about the program.
+        None => show::icon(&path, 256).and_then(media::drawn).map(|p| Found::Picture(media::Picture { width: 0, height: 0, ..p })),
     };
     found.unwrap_or(Found::No("This file can't be previewed"))
 }

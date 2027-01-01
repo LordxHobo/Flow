@@ -90,7 +90,9 @@ Get-ChildItem -Recurse $d | ForEach-Object FullName
 # The preview: everything it can show, from a folder of its own.
 $v = 'C:\flowshow'; Remove-Item -Recurse -Force $v -ErrorAction Ignore; New-Item -ItemType Directory $v | Out-Null
 ffmpeg -v error -y -f lavfi -i testsrc2=s=1920x1080:r=60:d=30 -f lavfi -i sine=440:d=30 -c:v libx264 -preset ultrafast -pix_fmt yuv420p "$v\b.mp4"
-ffmpeg -v error -y -f lavfi -i sine=330:d=60 -f lavfi -i color=orange:s=500x500:d=1 -map 0 -map 1 -frames:v 1 -c:v mjpeg -disposition:v attached_pic -metadata title=Tone -metadata artist=Nobody "$v\c.mp3"
+ffmpeg -v error -y -f lavfi -i color=orange:s=500x500 -frames:v 1 "$v\cover.jpg"
+ffmpeg -v error -y -f lavfi -i sine=330:d=60 -i "$v\cover.jpg" -map 0 -map 1 -c:v copy -disposition:v attached_pic -metadata title=Tone -metadata artist=Nobody "$v\c.mp3"
+Remove-Item "$v\cover.jpg"
 ffmpeg -v error -y -f lavfi -i testsrc2=s=3000x2000 -frames:v 1 "$v\d.jpg"
 ffmpeg -v error -y -f lavfi -i testsrc2=s=640x480:r=30:d=10 -c:v libvpx-vp9 "$v\e.webm"
 Copy-Item C:\Windows\explorer.exe "$v\f.exe"

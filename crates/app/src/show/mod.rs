@@ -53,6 +53,8 @@ pub struct State {
     pub playing: bool,
     pub ended: bool,
     pub failed: bool,
+    /// It failed because there is nothing to hear it with.
+    pub deaf: bool,
     /// The newest picture, until it is taken.
     pub frame: Option<Pixels>,
 }
