@@ -106,6 +106,7 @@ fn sound() {
         (s.failed, s.deaf, s.now)
     };
     println!("sound: failed {failed} deaf {deaf} at {now}");
+    assert!(!failed || deaf, "it knows why");
     if std::env::var_os("FLOW_HEARS").is_none() {
         return;
     }
@@ -140,6 +141,33 @@ fn small_pictures() {
     let text = dir().join("a.txt");
     std::fs::write(&text, "a").unwrap();
     assert!(thumb(&text, 64).is_none());
+}
+
+#[test]
+fn covers() {
+    let Some(cover) = make("cover.jpg", &["-f", "lavfi", "-i", "color=orange:s=400x400", "-frames:v", "1"]) else {
+        return println!("no ffmpeg here");
+    };
+    let cover = cover.to_str().unwrap();
+    let mut without = Vec::new();
+    for (name, more) in [
+        ("v3-front.mp3", &["-id3v2_version", "3", "-metadata:s:v", "comment=Cover (front)"][..]),
+        ("v4-front.mp3", &["-metadata:s:v", "comment=Cover (front)"]),
+        ("v3.mp3", &["-id3v2_version", "3"]),
+        ("v4.mp3", &[]),
+        ("a.m4a", &["-c:a", "aac"]),
+        ("a.flac", &["-metadata:s:v", "comment=Cover (front)"]),
+    ] {
+        let start =
+            ["-f", "lavfi", "-i", "sine=440:d=3", "-i", cover, "-map", "0", "-map", "1", "-c:v", "copy", "-disposition:v", "attached_pic"];
+        let file = make(name, &[&start[..], more].concat()).unwrap();
+        let shown = crate::media::small(&file).is_some();
+        println!("cover in {name}: {shown}");
+        if !shown {
+            without.push(name);
+        }
+    }
+    assert!(without.is_empty(), "{without:?}");
 }
 
 /// Two pages, the second one wide and dark.

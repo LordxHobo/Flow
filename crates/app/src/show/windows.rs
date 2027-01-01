@@ -496,7 +496,7 @@ pub fn play(path: &Path, sound_only: bool, own: Sender<Order>, heard: &Receiver<
                         let why = why.err().map(|e| e.code());
                         #[cfg(test)]
                         println!("the player says {why:?}");
-                        let deaf = [MF_E_NO_AUDIO_PLAYBACK_DEVICE, MF_E_AUDIO_PLAYBACK_DEVICE_INVALIDATED];
+                        let deaf = [MF_E_NO_AUDIO_PLAYBACK_DEVICE, MF_E_AUDIO_PLAYBACK_DEVICE_INVALIDATED, MF_E_CANNOT_CREATE_SINK];
                         out.say(|s| s.deaf = why.is_some_and(|w| deaf.contains(&w)));
                         return None;
                     }
