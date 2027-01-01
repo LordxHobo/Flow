@@ -15,6 +15,7 @@ VersionInfoVersion={#Version}
 DefaultDirName={localappdata}\Programs\Flow
 DisableDirPage=yes
 DisableProgramGroupPage=yes
+DisableReadyPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -31,13 +32,19 @@ RestartApplications=no
 ChangesAssociations=yes
 #if Ver >= 0x06060000
 WizardStyle=modern dark
+WizardSmallImageFile=flow-58.png,flow-87.png,flow-116.png
 #else
 WizardStyle=modern
 #endif
 
 [Messages]
-WelcomeLabel1=Install Flow
+WizardSelectTasks=Install Flow
+SelectTasksDesc=Only for you, and without an administrator.
+SelectTasksLabel2=What would you like to add?
 FinishedHeadingLabel=Flow is installed
+FinishedLabel=You can find it in the Start menu. From now on it keeps itself up to date.
+FinishedLabelNoIcons=From now on it keeps itself up to date.
+ClickFinish=
 
 [Tasks]
 Name: "explorer"; Description: "Add ""Open in Flow"" to the right-click menu of folders in Explorer"

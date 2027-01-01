@@ -54,3 +54,5 @@ The font is [Inter](https://rsms.me/inter/), under the SIL Open Font License (`c
 
 What is pushed to `test` is built and tried on Windows without being released: `.github/try.ps1` clicks
 through Flow and takes pictures.
+
+The waves in the icon come from [Phosphor Icons](https://phosphoricons.com) (MIT).
