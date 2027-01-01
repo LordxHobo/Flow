@@ -32,6 +32,16 @@ jobs:
       - name: Build
         run: cargo build --release -p flow
 
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = { Get-Item "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe" -ErrorAction Ignore | Select-Object -First 1 }
+          if (-not (& $iscc)) { choco install innosetup -y --no-progress | Select-Object -Last 3 }
+          $version = (Select-String '^version = "(.+)"' Cargo.toml | Select-Object -First 1).Matches.Groups[1].Value
+          & (& $iscc).FullName /Qp "/DVersion=$version" installer\flow.iss
+          if ($LASTEXITCODE) { throw 'the installer was not made' }
+          Get-Item target\installer\Flow-Setup.exe
+
       # Only tells whether it starts and what it looks like. Graphics on this machine are not those
       # of a real one, so a failure here does not stop the build.
       - name: Start it once
@@ -53,7 +63,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Flow
-          path: target/release/Flow.exe
+          path: |
+            target/release/Flow.exe
+            target/installer/Flow-Setup.exe
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
@@ -83,11 +95,11 @@ jobs:
           v="v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
           # What Flow asks for when it looks for a new version.
           echo "{\"version\":\"${v#v}\",\"sha256\":\"$(sha256sum target/release/Flow.exe | cut -d' ' -f1)\"}" | tee latest.json
-          { echo "Download Flow.exe and run it. Nothing to install."; echo; awk -v h="## ${v#v} " 'index($0, "## ") == 1 { on = index($0, h) == 1; next } on' CHANGELOG.md; } | tee notes.md
+          { echo "**Flow-Setup.exe** installs Flow. **Flow.exe** is the same without installing: just run it."; echo; awk -v h="## ${v#v} " 'index($0, "## ") == 1 { on = index($0, h) == 1; next } on' CHANGELOG.md; } | tee notes.md
           if gh release view "$v" >/dev/null 2>&1; then
-            gh release upload "$v" target/release/Flow.exe latest.json --clobber
+            gh release upload "$v" target/installer/Flow-Setup.exe target/release/Flow.exe latest.json --clobber
           else
-            gh release create "$v" target/release/Flow.exe latest.json --title "Flow $v" --target "$GITHUB_SHA" --notes-file notes.md
+            gh release create "$v" target/installer/Flow-Setup.exe target/release/Flow.exe latest.json --title "Flow $v" --target "$GITHUB_SHA" --notes-file notes.md
           fi
 
   # The machines have no sound card, so this one gets a pretended one. On its own, because that comes

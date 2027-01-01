@@ -152,4 +152,44 @@ $real = $real | ConvertFrom-Json; "The newest release is $($real.version)"
 $p = Start-Process "$app\Flow.exe" -PassThru; Start-Sleep 25; Shot '44-from-github'
 Check 'the release from GitHub is in its place' ((Get-FileHash "$app\Flow.exe").Hash -eq $real.sha256)
 Stop-Process $p; Remove-Item Env:FLOW_PRETEND
+
+# Installing, opening a folder from elsewhere, updating what was installed, and taking it off again.
+Get-Process Flow -ErrorAction Ignore | Stop-Process; Remove-Item Env:FLOW_DATA -ErrorAction Ignore
+$at = "$env:LOCALAPPDATA\Programs\Flow"; $cl = 'HKCU:\Software\Classes'
+$key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{7C1B0E5A-3F5D-4F0B-9E0B-F10E8C1A2D27}_is1'
+$w = Start-Process target\installer\Flow-Setup.exe -PassThru; Start-Sleep 5; Shot '50-setup'
+Get-Process Flow-Setup* -ErrorAction Ignore | Stop-Process -Force; Start-Sleep 1
+Start-Process target\installer\Flow-Setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/TASKS=explorer,desktop' -Wait
+Check 'installed' ((Test-Path "$at\Flow.exe") -and (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Flow.lnk") -and (Test-Path "$([Environment]::GetFolderPath('Desktop'))\Flow.lnk"))
+Get-ItemProperty $key | Select-Object DisplayName, DisplayVersion, InstallLocation, Publisher, DisplayIcon | Format-List
+New-Item -ItemType Directory "$env:APPDATA\Flow" -Force | Out-Null
+'{"window":{"x":0,"y":0,"w":1010,"h":720}}' | Set-Content "$env:APPDATA\Flow\settings.json"
+Set-ItemProperty $key DisplayVersion '0.0.1'
+$p = Start-Process "$at\Flow.exe" -PassThru; Start-Sleep 5
+Check 'the list of apps knows the version' ((Get-ItemProperty $key).DisplayVersion -eq (Get-Item "$at\Flow.exe").VersionInfo.ProductVersion)
+# As Explorer does it: through the word in the registry, with something else in front.
+Start-Process notepad; Start-Sleep 3
+$sh = New-Object -ComObject Shell.Application
+$folder = $sh.Namespace('C:\').ParseName('flowshow')
+"In the menu: $(($folder.Verbs() | ForEach-Object Name) -join ', ')"
+$folder.InvokeVerb('Flow'); Start-Sleep 4
+$all = @(Get-Process Flow -ErrorAction Ignore); $p.Refresh()
+Check 'a folder from Explorer comes to the same window' ($all.Count -eq 1 -and $all[0].Id -eq $p.Id)
+Check 'and that is in front' ([M]::GetForegroundWindow() -eq $p.MainWindowHandle)
+$sh.Namespace(17).ParseName('D:\').InvokeVerb('Flow'); Start-Sleep 4; Shot '51-from-explorer'
+Start-Sleep 1; Check 'so does a drive' ((Get-Content "$env:APPDATA\Flow\settings.json" -Raw | ConvertFrom-Json).tabs -contains 'D:\')
+Get-Process notepad -ErrorAction Ignore | Stop-Process
+# While it is open, uninstalling stops: nobody is there to close it.
+$un = "$at\unins000.exe"
+Start-Process $un -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait; Start-Sleep 3
+Check 'not uninstalled while it is open' (Test-Path "$at\Flow.exe")
+# Installing over it closes it by itself.
+Start-Process target\installer\Flow-Setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/TASKS=' -Wait
+Check 'installed again over an open one' ($p.HasExited -and (Test-Path "$at\Flow.exe"))
+Check 'this time without the menu' (-not (Test-Path "$cl\Directory\shell\Flow") -and -not (Test-Path "$cl\Drive\shell\Flow"))
+Start-Process target\installer\Flow-Setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/TASKS=explorer' -Wait
+Get-Process Flow -ErrorAction Ignore | Stop-Process; Start-Sleep 1
+Start-Process $un -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait; Start-Sleep 4
+Check 'uninstalled without a trace' (-not (Test-Path $at) -and -not (Test-Path $key) -and -not (Test-Path "$cl\Directory\shell\Flow") -and -not (Test-Path "$cl\Directory\Background\shell\Flow") -and -not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Flow.lnk"))
+Check 'but the settings stayed' (Test-Path "$env:APPDATA\Flow\settings.json")
 if ($script:bad) { throw "$script:bad checks went wrong" }

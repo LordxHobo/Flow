@@ -462,6 +462,12 @@ impl Flow {
 
     // ---- tabs ----
 
+    /// Another program asked for it.
+    pub fn open_from_outside(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        self.settings_open = false;
+        self.news.clear();
+        self.open_tab(folder, true, cx);
+    }
     pub fn new_tab(&mut self, cx: &mut Context<Self>) {
         let at = if self.settings.tab_here { self.tab().history.at().to_path_buf() } else { self.home.clone() };
         self.open_tab(at, true, cx);

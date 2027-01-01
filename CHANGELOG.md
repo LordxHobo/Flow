@@ -1,5 +1,10 @@
 # What's new in Flow
 
+## 0.5.0 - 1 January 2027
+- **Installer.** Flow-Setup.exe puts Flow in the Start menu and in the list of installed apps. Your settings stay as they are.
+- **Open in Flow.** The installer can add Flow to the right-click menu of folders in Explorer. They open as a new tab.
+- **New icon.** Flow has a new look on the taskbar and in the Start menu.
+
 ## 0.4.0 - 1 January 2027
 - **Automatic updates.** Flow downloads new versions by itself and tells you when one is ready. You can turn this off in the settings.
 - **What's new.** After an update, this window tells you what changed. You can always find it in the settings.

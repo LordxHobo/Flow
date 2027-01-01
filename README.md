@@ -2,7 +2,8 @@
 
 A fast file explorer for Windows 11, made to match the [Smooth](https://github.com/fursonek/smooth) taskbar.
 
-Download `Flow.exe` from the latest release and run it. There is nothing to install. It isn't signed, so
+Download `Flow-Setup.exe` from the latest release and run it. It installs Flow for you alone, without asking for an
+administrator. Or take `Flow.exe`, which just runs, from any folder that it may change. Neither is signed, so
 Windows may warn about it the first time: **More info**, then **Run anyway**.
 
 After that it keeps itself up to date: it looks for a new release here every few hours, checks what it downloaded, and asks to

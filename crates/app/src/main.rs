@@ -6,6 +6,7 @@ mod assets;
 mod field;
 mod files;
 mod media;
+mod one;
 mod platform;
 mod preview;
 mod settings;
@@ -18,18 +19,23 @@ mod work;
 
 use flow_core::news;
 use gpui::*;
-use std::path::PathBuf;
 
 /// Also what the page of each release says.
 pub const NEWS: &str = include_str!("../../../CHANGELOG.md");
 
 fn main() {
-    let word = std::env::args().nth(1).unwrap_or_default();
+    let word = std::env::args_os().nth(1).unwrap_or_default();
     if word == update::TRY {
         // Getting this far is all that it is about.
         return;
     }
-    update::exe();
+    let open = Some(one::asked(&word)).filter(|p| p.is_dir());
+    if open.as_ref().is_some_and(|p| one::hand_over(p)) {
+        return;
+    }
+    if let Some(exe) = update::exe() {
+        one::settle(exe);
+    }
     let file = platform::settings_file();
     let known = file.exists();
     let mut settings = flow_core::settings::load(&file);
@@ -37,7 +43,6 @@ fn main() {
     let fresh = if known { news::since(&all, settings.seen.as_deref()) } else { Vec::new() };
     settings.seen = Some(env!("CARGO_PKG_VERSION").into());
     let again = word == update::TOOK_OVER;
-    let open = std::env::args_os().nth(1).map(PathBuf::from).filter(|p| p.is_dir());
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
         cx.text_system().add_fonts(assets::fonts()).expect("the built-in font");
         cx.on_window_closed(|cx, _| {
@@ -71,10 +76,21 @@ fn main() {
         cx.spawn(async move |cx| {
             let window = window.await.expect("a window");
             cx.update(|cx| cx.activate(true));
+            let (tell, folders) = async_channel::unbounded();
+            one::listen(tell);
             if again {
                 // The old one is closing just now, and Windows then puts something else in front.
                 cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
                 let _ = window.update(cx, |_, window, _| window.activate_window());
+            }
+            while let Ok(folder) = folders.recv().await {
+                let shown = window.update(cx, |flow: &mut app::Flow, window, cx| {
+                    flow.open_from_outside(folder, cx);
+                    window.activate_window();
+                });
+                if shown.is_err() {
+                    break;
+                }
             }
         })
         .detach();
