@@ -143,5 +143,13 @@ Check 'restarted as the new one' ($p.HasExited -and $now.Count -eq 1 -and $now[0
 Check 'restarted in front' ([M]::GetForegroundWindow() -eq $now[0].MainWindowHandle)
 Shot '43-restarted'
 Check 'the old one is cleaned up' (-not (Get-ChildItem C:\flowdata\Flow\update -ErrorAction Ignore))
-$now | Stop-Process; Stop-Process $server; Remove-Item Env:FLOW_PRETEND, Env:FLOW_UPDATES
+$now | Stop-Process; Stop-Process $server; Remove-Item Env:FLOW_UPDATES
+
+# And the real one: from GitHub, as everybody gets it.
+$real = (Invoke-WebRequest 'https://github.com/LordxHobo/Flow/releases/latest/download/latest.json' -UseBasicParsing).Content
+if ($real -is [byte[]]) { $real = [Text.Encoding]::UTF8.GetString($real) }
+$real = $real | ConvertFrom-Json; "The newest release is $($real.version)"
+$p = Start-Process "$app\Flow.exe" -PassThru; Start-Sleep 25; Shot '44-from-github'
+Check 'the release from GitHub is in its place' ((Get-FileHash "$app\Flow.exe").Hash -eq $real.sha256)
+Stop-Process $p; Remove-Item Env:FLOW_PRETEND
 if ($script:bad) { throw "$script:bad checks went wrong" }
