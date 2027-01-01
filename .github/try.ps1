@@ -7,6 +7,7 @@ public static class M {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hh, bool r);
   public static void To(int x, int y) { SetCursorPos(x, y); mouse_event(1, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(60); }
   public static void Down() { mouse_event(2, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(60); }
@@ -139,6 +140,7 @@ Check 'the new one is in its place' ((Get-FileHash "$app\Flow.exe").Hash -eq $su
 [M]::Click(604, 688); Start-Sleep 10
 $now = @(Get-Process Flow -ErrorAction Ignore)
 Check 'restarted as the new one' ($p.HasExited -and $now.Count -eq 1 -and $now[0].Path -eq "$app\Flow.exe")
+Check 'restarted in front' ([M]::GetForegroundWindow() -eq $now[0].MainWindowHandle)
 Shot '43-restarted'
 Check 'the old one is cleaned up' (-not (Get-ChildItem C:\flowdata\Flow\update -ErrorAction Ignore))
 $now | Stop-Process; Stop-Process $server; Remove-Item Env:FLOW_PRETEND, Env:FLOW_UPDATES
