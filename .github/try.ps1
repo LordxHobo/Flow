@@ -68,7 +68,7 @@ $shell = New-Object -ComObject Shell.Application
 $w = @($shell.Windows()) | Where-Object { $_.LocationURL -like '*flowtry/out*' } | Select-Object -First 1
 if ($w) { [M]::MoveWindow([IntPtr]$w.HWND, 670, 0, 354, 640, $true) | Out-Null }
 [M]::SetForegroundWindow($p.MainWindowHandle) | Out-Null; Start-Sleep 1; Shot '09-side-by-side'
-[M]::Drag(340, (Row 2), 860, 520); Start-Sleep 3; Shot '10-dragged-out'
+[M]::Drag(310, (Row 2), 860, 520); Start-Sleep 3; Shot '10-dragged-out'
 Check 'drag to Explorer' (Test-Path "$d\out\a.txt")
 Keys '{ESC}'
 if ($w) { [M]::SetForegroundWindow([IntPtr]$w.HWND) | Out-Null; $w.Document.SelectItem($w.Document.Folder.ParseName('e.txt'), 1 -bor 4 -bor 8 -bor 16); Start-Sleep 1
