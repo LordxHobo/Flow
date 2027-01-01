@@ -155,6 +155,73 @@ fn unpack(mut from: &[u8], to: &mut [u8]) {
     }
 }
 
+/// The picture in a video or the cover of a song.
+pub fn still(path: &Path, max: u32) -> Option<Picture> {
+    show::thumb(path, max).and_then(drawn).or_else(|| {
+        if show::away(path) {
+            return None;
+        }
+        let bytes = cover(&mut BufReader::new(std::fs::File::open(path).ok()?))?;
+        shrunk(image::load_from_memory(&bytes).ok()?, max)
+    })
+}
+/// From the newer kind of tags in an MP3, which Windows does not look into.
+fn cover(from: &mut impl Read) -> Option<Vec<u8>> {
+    let long = |b: &[u8], bits: u32| b.iter().fold(0usize, |n, b| n << bits | *b as usize);
+    let mut head = [0u8; 10];
+    from.read_exact(&mut head).ok()?;
+    if &head[..3] != b"ID3" || !matches!(head[3], 3 | 4) {
+        return None;
+    }
+    let (bits, size) = (if head[3] == 4 { 7 } else { 8 }, long(&head[6..], 7));
+    let mut tag = Vec::new();
+    from.take(size.min(64 << 20) as u64).read_to_end(&mut tag).ok()?;
+    let mut rest = &tag[..];
+    if head[5] & 0x40 != 0 {
+        // More about the tag itself. Only the newer kind counts these four bytes along.
+        let more = long(rest.get(..4)?, bits) + if head[3] == 4 { 0 } else { 4 };
+        rest = rest.get(more..)?;
+    }
+    let mut found: Option<Vec<u8>> = None;
+    while rest.len() > 10 && rest[0] != 0 {
+        let (name, size, flags) = (&rest[..4], long(&rest[4..8], bits), rest[9]);
+        let Some(body) = rest[10..].get(..size) else { break };
+        rest = &rest[10 + size..];
+        if name != b"APIC" || (head[3] == 4 && flags & 0x0c != 0) {
+            continue;
+        }
+        let mut body = body.to_vec();
+        if head[3] == 4 && flags & 1 != 0 {
+            body.drain(..4.min(body.len()));
+        }
+        if head[5] & 0x80 != 0 || (head[3] == 4 && flags & 2 != 0) {
+            // A zero was put after every 0xff, for players from long ago.
+            let mut last = 0;
+            body.retain(|b| {
+                let keep = !(last == 0xff && *b == 0);
+                last = *b;
+                keep
+            });
+        }
+        let Some(kind) = body.iter().skip(1).position(|b| *b == 0).map(|n| n + 2) else { continue };
+        let wide = matches!(body[0], 1 | 2);
+        let Some(words) = body.get(kind + 1..) else { continue };
+        let end = if wide {
+            words.as_chunks::<2>().0.iter().position(|c| *c == [0, 0]).map(|n| n * 2 + 2)
+        } else {
+            words.iter().position(|b| *b == 0).map(|n| n + 1)
+        };
+        let Some(end) = end else { continue };
+        let picture = words[end..].to_vec();
+        // 3 is the front.
+        if body[kind] == 3 {
+            return Some(picture);
+        }
+        found.get_or_insert(picture);
+    }
+    found
+}
+
 /// The small picture of any file, for the grid.
 pub fn small(path: &Path) -> Option<Picture> {
     let how = kind::thumb_of(&path.file_name()?.to_string_lossy())?;
@@ -165,7 +232,7 @@ pub fn small(path: &Path) -> Option<Picture> {
     match how {
         Thumb::Picture => picture(path, THUMB),
         Thumb::Pdf => show::Pdf::open(path)?.page(0, 240).and_then(drawn),
-        Thumb::Windows => show::thumb(path, THUMB).and_then(drawn),
+        Thumb::Windows => still(path, THUMB),
         Thumb::Icon => show::icon(path, 96).and_then(drawn),
     }
 }
@@ -308,6 +375,35 @@ mod tests {
         std::fs::write(&file, b"not a picture").unwrap();
         assert!(picture(&file, 200).is_none());
         std::fs::remove_file(file).unwrap();
+    }
+    #[test]
+    fn covers_of_songs() {
+        let frame = |kind: u8, flags: u8, data: &[u8]| {
+            let mut body = if flags & 1 != 0 { vec![0, 0, 0, 9] } else { Vec::new() };
+            body.extend([1]);
+            body.extend(b"image/png\0");
+            body.push(kind);
+            body.extend([0xfe, 0xff, 0, b'x', 0, 0]);
+            body.extend(data);
+            let mut all = b"APIC".to_vec();
+            all.extend([0, 0, (body.len() >> 7) as u8, body.len() as u8 & 0x7f, 0, flags]);
+            all.extend(body);
+            all
+        };
+        let tag = |frames: &[Vec<u8>]| {
+            let all = frames.concat();
+            let mut tag = b"ID3\x04\0\0\0\0".to_vec();
+            tag.extend([(all.len() >> 7) as u8, all.len() as u8 & 0x7f]);
+            tag.extend(all);
+            tag
+        };
+        let read = |tag: Vec<u8>| cover(&mut &tag[..]);
+        assert_eq!(read(tag(&[frame(0, 0, b"back"), frame(3, 0, b"front")])).unwrap(), b"front");
+        assert_eq!(read(tag(&[frame(0, 3, &[0xff, 0, 1])])).unwrap(), [0xff, 1]);
+        assert_eq!(read(tag(&[])), None);
+        // Cut off anywhere, it must not fall over.
+        let whole = tag(&[frame(3, 1, b"front")]);
+        (0..whole.len()).for_each(|n| drop(read(whole[..n].to_vec())));
     }
     #[test]
     fn photoshop() {

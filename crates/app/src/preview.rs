@@ -195,7 +195,7 @@ impl Flow {
                     if on.is_err() {
                         return;
                     }
-                    let still = back.spawn(async move { show::thumb(&path, SIDE).and_then(media::drawn) }).await;
+                    let still = back.spawn(async move { media::still(&path, SIDE) }).await;
                     this.update(cx, |f, cx| {
                         if let Some(Panel { content: Content::Film(film), .. }) = &mut f.panel
                             && film.picture.is_none()
