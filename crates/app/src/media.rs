@@ -383,7 +383,10 @@ mod tests {
             body.extend([1]);
             body.extend(b"image/png\0");
             body.push(kind);
-            body.extend([0xfe, 0xff, 0, b'x', 0, 0]);
+            body.extend([0xfe, 0xff]);
+            // Written the way the flag says.
+            body.extend(if flags & 2 != 0 { &[0][..] } else { &[] });
+            body.extend([0, b'x', 0, 0]);
             body.extend(data);
             let mut all = b"APIC".to_vec();
             all.extend([0, 0, (body.len() >> 7) as u8, body.len() as u8 & 0x7f, 0, flags]);
