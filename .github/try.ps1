@@ -157,8 +157,13 @@ Stop-Process $p; Remove-Item Env:FLOW_PRETEND
 Get-Process Flow -ErrorAction Ignore | Stop-Process; Remove-Item Env:FLOW_DATA -ErrorAction Ignore
 $at = "$env:LOCALAPPDATA\Programs\Flow"; $cl = 'HKCU:\Software\Classes'
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{7C1B0E5A-3F5D-4F0B-9E0B-F10E8C1A2D27}_is1'
-$w = Start-Process target\installer\Flow-Setup.exe -PassThru; Start-Sleep 5; Shot '50-setup'
-[System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 6; Shot '52-setup-done'
+$w = Start-Process target\installer\Flow-Setup.exe -PassThru; $since = Get-Date
+do { Start-Sleep -Milliseconds 300; $win = Get-Process Flow-Setup* -ErrorAction Ignore | Where-Object MainWindowTitle } until ($win -or ((Get-Date) - $since).TotalSeconds -gt 90)
+"The window of the installer came after {0:N1} s; exited: {1}" -f ((Get-Date) - $since).TotalSeconds, $w.HasExited
+Check 'the installer shows itself' ([bool]$win)
+if ($win) { Start-Sleep 2; [M]::SetForegroundWindow(@($win)[0].MainWindowHandle) | Out-Null; Start-Sleep 1 }
+Shot '50-setup'; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 12; Shot '52-setup-done'
+Check 'the window installs it' (Test-Path "$at\Flow.exe")
 Get-Process Flow-Setup* -ErrorAction Ignore | Stop-Process -Force; Start-Sleep 1
 Start-Process target\installer\Flow-Setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/TASKS=explorer,desktop' -Wait
 Check 'installed' ((Test-Path "$at\Flow.exe") -and (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Flow.lnk") -and (Test-Path "$([Environment]::GetFolderPath('Desktop'))\Flow.lnk"))
