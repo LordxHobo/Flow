@@ -43,6 +43,7 @@ New-Item -ItemType Directory "$d\in", "$d\out", 'C:\flowdata\Flow' | Out-Null
 'new' | Set-Content "$d\a.txt"; 'b' | Set-Content "$d\b.txt"; 'c' | Set-Content "$d\c.txt"; 'older' | Set-Content "$d\in\a.txt"; 'e' | Set-Content "$d\out\e.txt"
 '{"preview":false,"window":{"x":0,"y":0,"w":660,"h":640}}' | Set-Content C:\flowdata\Flow\settings.json
 $env:FLOW_DATA = 'C:\flowdata'
+$env:FLOW_NOTES = "$env:TEMP\notes.txt"
 $p = Start-Process target\release\Flow.exe -ArgumentList $d -PassThru
 Start-Sleep 6
 $p.Refresh(); [M]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
@@ -73,11 +74,13 @@ Check 'drag to Explorer' (Test-Path "$d\out\a.txt")
 Keys '{ESC}'
 if ($w) { [M]::SetForegroundWindow([IntPtr]$w.HWND) | Out-Null; $w.Document.SelectItem($w.Document.Folder.ParseName('e.txt'), 1 -bor 4 -bor 8 -bor 16); Start-Sleep 1
   Keys '^c'; [M]::Click(450, 560); Keys '^v' 2500; Check 'paste from Explorer' (Test-Path "$d\e.txt"); Shot '11-pasted' }
+'---- explorer' | Add-Content $env:FLOW_NOTES
 # What Explorer says while it drags over Flow, and what Flow then does. The same drive, so: move.
 [M]::Hold(872, 206, 450, 540); Shot '12-from-explorer'
 [M]::Ctrl($true); [M]::To(452, 541); Start-Sleep 1; Shot '13-with-ctrl'; [M]::Ctrl($false); [M]::To(450, 540); Start-Sleep 1
 [M]::Up(); Start-Sleep 3; Shot '14-dropped'
 Check 'move from Explorer' ((Test-Path "$d\a.txt") -and -not (Test-Path "$d\out\a.txt"))
+'---- notes'; Get-Content $env:FLOW_NOTES | Get-Unique | Select-Object -Last 60; '---- end of notes'
 # In Flow: a box over the files, and the label of its own drag.
 [M]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
 [M]::Hold(560, 250, 500, 560); Shot '15-box'; [M]::Up(); Keys '^c'
