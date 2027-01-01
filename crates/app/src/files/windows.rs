@@ -11,6 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::*;
@@ -619,6 +620,7 @@ const KEY_CTRL: u32 = 8;
 #[implement(IDropTarget)]
 struct Honest {
     inner: IDropTarget,
+    window: HWND,
 }
 impl Honest {
     fn hear(&self, keys: u32, effect: *const DROPEFFECT) {
@@ -639,19 +641,20 @@ impl Honest {
         unsafe { *effect = want };
     }
 }
-fn note(what: &str) {
-    use std::io::Write;
-    let Some(at) = std::env::var_os("FLOW_NOTES") else { return };
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(at) {
-        let _ = writeln!(f, "{what}");
-    }
-}
 #[allow(non_snake_case)]
 impl IDropTarget_Impl for Honest_Impl {
     fn DragEnter(&self, data: Ref<IDataObject>, keys: MODIFIERKEYS_FLAGS, at: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
-        note(&format!("enter {} {} keys {} allowed {:?}", at.x, at.y, keys.0, unsafe { effect.as_ref() }));
         aim::nowhere();
         self.hear(keys.0, effect);
+        // After a key was pressed, the toolkit takes nothing to be under the pointer until the mouse
+        // moves, and does not count this as moving. So tell it, or the files could not be dropped.
+        unsafe {
+            let mut p = POINT { x: at.x, y: at.y };
+            if ScreenToClient(self.window, &mut p).as_bool() {
+                let place = (p.y as u16 as u32) << 16 | p.x as u16 as u32;
+                SendMessageW(self.window, WM_MOUSEMOVE, Some(WPARAM(0)), Some(LPARAM(place as i32 as isize)));
+            }
+        }
         unsafe { self.inner.DragEnter(data.as_ref(), keys, *at, effect) }
     }
     fn DragOver(&self, keys: MODIFIERKEYS_FLAGS, at: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
@@ -659,16 +662,13 @@ impl IDropTarget_Impl for Honest_Impl {
         let allowed = if effect.is_null() { DROPEFFECT_NONE } else { unsafe { *effect } };
         unsafe { self.inner.DragOver(keys, *at, effect)? };
         self.say(allowed, effect);
-        note(&format!("over {} {} keys {} allowed {allowed:?} said {:?}", at.x, at.y, keys.0, unsafe { effect.as_ref() }));
         Ok(())
     }
     fn DragLeave(&self) -> Result<()> {
-        note("leave");
         unsafe { self.inner.DragLeave() }
     }
     fn Drop(&self, data: Ref<IDataObject>, keys: MODIFIERKEYS_FLAGS, at: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         self.hear(keys.0, effect);
-        note("drop");
         // Answers "copy" in the end, also when Flow moves: the other side must not delete anything.
         unsafe { self.inner.Drop(data.as_ref(), keys, *at, effect) }
     }
@@ -680,9 +680,8 @@ pub fn take_drops(window: isize) {
     unsafe {
         // OLE keeps the target of a window here. Without it, all that is lost is the right word.
         let raw = GetPropW(window, w!("OleDropTargetInterface")).0;
-        note(&format!("target {raw:?}"));
         let Some(inner) = IDropTarget::from_raw_borrowed(&raw).cloned() else { return };
-        let ours: IDropTarget = Honest { inner: inner.clone() }.into();
+        let ours: IDropTarget = Honest { inner: inner.clone(), window }.into();
         if RevokeDragDrop(window).is_ok() && RegisterDragDrop(window, &ours).is_err() {
             let _ = RegisterDragDrop(window, &inner);
         }
